@@ -1,6 +1,68 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextStats {
+    pub words: usize,
+    pub chars: usize,
+    pub reading_minutes: usize,
+}
+
+impl TextStats {
+    pub fn format_compact(&self) -> String {
+        if self.words == 0 {
+            format!("0 sł. · {} zn.", self.chars)
+        } else {
+            format!(
+                "{} sł. · {} zn. · ~{} min",
+                self.words, self.chars, self.reading_minutes
+            )
+        }
+    }
+}
+
+pub fn compute_text_stats(body: &str) -> TextStats {
+    let words = body.split_whitespace().count();
+    let chars = body.chars().count();
+    let reading_minutes = if words == 0 { 0 } else { words.div_ceil(200) };
+    TextStats {
+        words,
+        chars,
+        reading_minutes,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteTemplate {
+    Blank,
+    Daily,
+    Checklist,
+    Technical,
+}
+
+impl NoteTemplate {
+    pub fn build(self, date_iso: &str) -> (String, Vec<String>, String) {
+        match self {
+            NoteTemplate::Blank => ("Nowa notatka".into(), Vec::new(), String::new()),
+            NoteTemplate::Daily => (
+                date_iso.to_string(),
+                vec!["daily".into()],
+                format!("# {date_iso}\n\n## Zadania\n- [ ] \n\n## Notatki\n"),
+            ),
+            NoteTemplate::Checklist => (
+                "Lista zadań".into(),
+                vec!["todo".into()],
+                "# Lista zadań\n\n- [ ] \n".into(),
+            ),
+            NoteTemplate::Technical => (
+                "Notatka techniczna".into(),
+                vec!["tech".into()],
+                "# Problem / Temat\n\n## Objawy i kontekst\n- \n\n## Rozwiązanie\n- \n\n## Komendy\n```fish\n\n```\n\n## Powiązane\n- [[]]\n".into(),
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutlineItem {
     pub level: u8,
@@ -68,7 +130,8 @@ pub fn extract_wikilinks(body: &str) -> Vec<String> {
             continue;
         }
         for (target, _label) in find_line_wikilinks(line) {
-            if !out.iter().any(|t: &String| t.eq_ignore_ascii_case(&target)) {
+            let target_lc = target.to_lowercase();
+            if !out.iter().any(|t: &String| t.to_lowercase() == target_lc) {
                 out.push(target);
             }
         }
@@ -340,6 +403,73 @@ fn split_numbered_item(trimmed: &str) -> Option<(String, &str)> {
     }
 }
 
+/// Rewrites `[[old_target]]` (and `[[old_target|Alias]]`) to `[[new_target]]` outside code fences.
+/// Returns `Some(updated_body)` only if at least one link changed.
+pub fn rewrite_wikilinks(body: &str, old_target: &str, new_target: &str) -> Option<String> {
+    let old_lc = old_target.trim().to_lowercase();
+    let new_clean = new_target.trim();
+    if old_lc.is_empty() || new_clean.is_empty() || old_lc == new_clean.to_lowercase() {
+        return None;
+    }
+
+    let mut changed = false;
+    let mut in_fence = false;
+    let mut out_lines = Vec::new();
+
+    for line in body.split('\n') {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if in_fence {
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        let mut rebuilt = String::with_capacity(line.len());
+        let mut rest = line;
+        while let Some(open) = rest.find("[[") {
+            rebuilt.push_str(&rest[..open]);
+            let after_open = &rest[open + 2..];
+            if let Some(close) = after_open.find("]]") {
+                let inner = &after_open[..close];
+                let (tgt, alias_opt) = if let Some((t, a)) = inner.split_once('|') {
+                    (t.trim(), Some(a))
+                } else {
+                    (inner.trim(), None)
+                };
+                if tgt.to_lowercase() == old_lc {
+                    changed = true;
+                    rebuilt.push_str("[[");
+                    rebuilt.push_str(new_clean);
+                    if let Some(alias) = alias_opt {
+                        rebuilt.push('|');
+                        rebuilt.push_str(alias);
+                    }
+                    rebuilt.push_str("]]");
+                } else {
+                    rebuilt.push_str("[[");
+                    rebuilt.push_str(inner);
+                    rebuilt.push_str("]]");
+                }
+                rest = &after_open[close + 2..];
+            } else {
+                rebuilt.push_str("[[");
+                rest = after_open;
+            }
+        }
+        rebuilt.push_str(rest);
+        out_lines.push(rebuilt);
+    }
+
+    if changed {
+        Some(out_lines.join("\n"))
+    } else {
+        None
+    }
+}
+
 /// Toggles `- [ ] ` <-> `- [x] ` on a specific 0-based line index of a Markdown body.
 pub fn toggle_markdown_task_line(body: &str, line_index: usize) -> String {
     let lines: Vec<String> = body
@@ -427,12 +557,21 @@ mod tests {
 
     #[test]
     fn extracts_wikilinks_outline_tasks_and_blocks() {
-        let md = "# Wstęp\nZobacz [[Architektura]] oraz [[Plan|Mój plan]].\n---\n1. Pierwszy\n- [ ] Zadanie 1\n- [x] Zadanie 2\n```\n# Nie nagłówek\n[[Ignoruj]]\n```\n## Szczegóły";
-        assert_eq!(extract_wikilinks(md), vec!["Architektura", "Plan"]);
+        let md = "# Wstęp\nZobacz [[Łódź]] oraz [[łódź|Miasto]] oraz [[Plan|Mój plan]].\n---\n1. Pierwszy\n- [ ] Zadanie 1\n- [x] Zadanie 2\n```\n# Nie nagłówek\n[[Ignoruj]]\n```\n## Szczegóły";
+        assert_eq!(extract_wikilinks(md), vec!["Łódź", "Plan"]);
         assert_eq!(count_markdown_tasks(md), (1, 2));
         let outline = extract_outline(md);
         assert_eq!(outline.len(), 2);
         let toggled = toggle_markdown_task_line(md, 4);
         assert!(toggled.contains("- [x] Zadanie 1"));
+
+        let rewritten = rewrite_wikilinks(md, "łódź", "Kraków").unwrap();
+        assert!(rewritten.contains("[[Kraków]]"));
+        assert!(rewritten.contains("[[Kraków|Miasto]]"));
+        assert!(rewritten.contains("[[Ignoruj]]"));
+
+        let stats = compute_text_stats("Jeden dwa trzy cztery");
+        assert_eq!(stats.words, 4);
+        assert_eq!(stats.reading_minutes, 1);
     }
 }

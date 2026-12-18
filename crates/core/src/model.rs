@@ -316,8 +316,14 @@ impl Note {
             }
         };
 
-        let checklist_done = self.checklist.iter().filter(|i| i.checked).count() as u32;
-        let checklist_total = self.checklist.len() as u32;
+        let (md_done, md_total) = if self.locked {
+            (0, 0)
+        } else {
+            crate::markdown::count_markdown_tasks(&self.body)
+        };
+        let checklist_done =
+            self.checklist.iter().filter(|i| i.checked).count() as u32 + md_done;
+        let checklist_total = self.checklist.len() as u32 + md_total;
 
         NoteMetadata {
             id: self.id,

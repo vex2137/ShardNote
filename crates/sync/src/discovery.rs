@@ -26,7 +26,7 @@ impl LanDiscovery {
         let daemon = ServiceDaemon::new()
             .map_err(|e| SyncError::Discovery(format!("mDNS daemon start failed: {e}")))?;
 
-        let short_id = &local_node_id[..local_node_id.len().min(12)];
+        let short_id: String = local_node_id.chars().take(12).collect();
         let instance_name = format!("shardnote-{short_id}");
         let host_name = format!("{instance_name}.local.");
         let props = [("node_id", local_node_id), ("device", device_name)];
@@ -85,7 +85,10 @@ impl LanDiscovery {
                         }
                         ServiceEvent::ServiceRemoved(_, fullname) => {
                             if let Ok(mut guard) = peers_bg.lock() {
-                                guard.retain(|k, _| !fullname.contains(&k[..k.len().min(12)]));
+                                guard.retain(|k, _| {
+                                    let prefix: String = k.chars().take(12).collect();
+                                    !fullname.contains(&prefix)
+                                });
                             }
                         }
                         _ => {}

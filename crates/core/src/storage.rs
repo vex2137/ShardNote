@@ -12,7 +12,7 @@ use crate::crypto::{
     ENVELOPE_MAGIC_VAULT,
 };
 use crate::error::{CoreError, Result};
-use crate::markdown::{extract_wikilinks, BacklinkEntry};
+use crate::markdown::{extract_wikilinks, rewrite_wikilinks, BacklinkEntry};
 use crate::model::{
     AppConfig, Attachment, CanvasDoc, Note, NoteKind, NoteMetadata, PairedPeerRecord, StorageMode,
     SyncDigest,
@@ -690,9 +690,10 @@ impl Storage {
                 }
             })
             .collect();
+        let hash_prefix = hash.get(..16).unwrap_or(hash.as_str());
         let rel_name = match self.config.storage_mode {
-            StorageMode::PlainFiles => format!("{}_{}", &hash[..16], sanitized),
-            StorageMode::EncryptedVault => format!("{}_{}.snatt", &hash[..16], sanitized),
+            StorageMode::PlainFiles => format!("{hash_prefix}_{sanitized}"),
+            StorageMode::EncryptedVault => format!("{hash_prefix}_{sanitized}.snatt"),
         };
         let target = self.attachments_dir().join(&rel_name);
         match self.config.storage_mode {
@@ -741,7 +742,18 @@ impl Storage {
                 "Attachment BLAKE3 checksum mismatch".into(),
             ));
         }
-        let target = self.attachments_dir().join(&att.stored_rel_path);
+        // Prevent path traversal from untrusted P2P attachment relative paths.
+        let rel = Path::new(&att.stored_rel_path);
+        if att.stored_rel_path.is_empty()
+            || att.stored_rel_path.contains('/')
+            || att.stored_rel_path.contains('\\')
+            || rel.file_name().and_then(|n| n.to_str()) != Some(att.stored_rel_path.as_str())
+        {
+            return Err(CoreError::InvalidData(
+                "Invalid attachment relative path".into(),
+            ));
+        }
+        let target = self.attachments_dir().join(rel);
         if att.stored_rel_path.ends_with(".snatt") {
             let key = self.vault_key.as_ref().ok_or(CoreError::VaultLocked)?;
             let blob = crypto::encrypt(key, bytes, att.blake3_hash.as_bytes())?;
@@ -953,34 +965,39 @@ impl Storage {
             let rows = stmt.query_map([], map_meta_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         } else {
-            let fts_query = build_fts5_query(trimmed);
-            let fts_res: std::result::Result<Vec<NoteMetadata>, rusqlite::Error> = (|| {
-                let mut stmt = self.conn.prepare(
-                    r#"
-                    SELECT m.id, m.title, m.preview, m.tags_json, m.kind, m.created_at, m.updated_at, m.content_hash,
-                           m.lamport_clock, m.origin_device, m.deleted, m.locked, m.encrypted, m.pinned,
-                           m.checklist_done, m.checklist_total
-                    FROM notes_fts f
-                    JOIN notes_meta m ON m.id = f.id
-                    WHERE notes_fts MATCH ?1 AND m.deleted = 0
-                    ORDER BY m.pinned DESC, bm25(notes_fts), m.updated_at DESC
-                    "#,
-                )?;
-                let rows = stmt.query_map(params![fts_query], map_meta_row)?;
-                rows.collect()
-            })();
+            let fts_res: Option<std::result::Result<Vec<NoteMetadata>, rusqlite::Error>> =
+                build_fts5_query(trimmed).map(|fts_query| {
+                    let mut stmt = self.conn.prepare(
+                        r#"
+                        SELECT m.id, m.title, m.preview, m.tags_json, m.kind, m.created_at, m.updated_at, m.content_hash,
+                               m.lamport_clock, m.origin_device, m.deleted, m.locked, m.encrypted, m.pinned,
+                               m.checklist_done, m.checklist_total
+                        FROM notes_fts f
+                        JOIN notes_meta m ON m.id = f.id
+                        WHERE notes_fts MATCH ?1 AND m.deleted = 0
+                        ORDER BY m.pinned DESC, bm25(notes_fts), m.updated_at DESC
+                        "#,
+                    )?;
+                    let rows = stmt.query_map(params![fts_query], map_meta_row)?;
+                    rows.collect()
+                });
 
             match fts_res {
-                Ok(list) => list,
-                Err(_) => {
-                    let like = format!("%{}%", trimmed.to_lowercase());
+                Some(Ok(list)) => list,
+                _ => {
+                    let escaped = escape_like_pattern(&trimmed.to_lowercase());
+                    let like = format!("%{escaped}%");
                     let mut stmt = self.conn.prepare(
                         r#"
                         SELECT id, title, preview, tags_json, kind, created_at, updated_at, content_hash,
                                lamport_clock, origin_device, deleted, locked, encrypted, pinned,
                                checklist_done, checklist_total
                         FROM notes_meta
-                        WHERE deleted = 0 AND (lower(title) LIKE ?1 OR lower(preview) LIKE ?1 OR lower(tags_json) LIKE ?1)
+                        WHERE deleted = 0 AND (
+                            lower(title) LIKE ?1 ESCAPE '\'
+                            OR lower(preview) LIKE ?1 ESCAPE '\'
+                            OR lower(tags_json) LIKE ?1 ESCAPE '\'
+                        )
                         ORDER BY pinned DESC, updated_at DESC
                         "#,
                     )?;
@@ -1131,6 +1148,108 @@ impl Storage {
         }
         Ok(out)
     }
+
+    /// Updates `[[old_title]]` links across all unlocked backlinking notes when a note is renamed.
+    pub fn propagate_title_rename(
+        &mut self,
+        renamed_id: Uuid,
+        old_title: &str,
+        new_title: &str,
+    ) -> Result<usize> {
+        let old_clean = old_title.trim();
+        let new_clean = new_title.trim();
+        if self.is_locked()
+            || old_clean.is_empty()
+            || new_clean.is_empty()
+            || old_clean.to_lowercase() == new_clean.to_lowercase()
+        {
+            return Ok(0);
+        }
+        let backlinks = self.find_backlinks(renamed_id, old_clean)?;
+        let mut updated_count = 0usize;
+        for bl in backlinks {
+            if let Ok(mut note) = self.load_note(bl.id) {
+                if let Some(updated_body) = rewrite_wikilinks(&note.body, old_clean, new_clean) {
+                    note.body = updated_body;
+                    self.save_note(&mut note)?;
+                    updated_count += 1;
+                }
+            }
+        }
+        Ok(updated_count)
+    }
+
+    /// Exports a single note as clean, portable Markdown (compatible with Obsidian & standard editors).
+    pub fn export_note_markdown(&self, note: &Note, dest_path: &Path) -> Result<()> {
+        if let Some(parent) = dest_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let mut out = String::new();
+        out.push_str("---\n");
+        out.push_str(&format!("title: \"{}\"\n", note.title.replace('"', "\\\"")));
+        if !note.tags.is_empty() {
+            out.push_str(&format!("tags: [{}]\n", note.tags.join(", ")));
+        }
+        out.push_str(&format!("created: {}\n", note.created_at.to_rfc3339()));
+        out.push_str(&format!("updated: {}\n", note.updated_at.to_rfc3339()));
+        out.push_str("---\n\n");
+        out.push_str(&note.body);
+        if !note.checklist.is_empty() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("\n## Checklista\n");
+            for item in &note.checklist {
+                let mark = if item.checked { "x" } else { " " };
+                out.push_str(&format!("- [{mark}] {}\n", item.text));
+            }
+        }
+        fs::write(dest_path, out)?;
+        Ok(())
+    }
+
+    /// Exports all unlocked non-deleted notes + attachments into a clean local directory (no cloud).
+    pub fn export_all_to_folder(&self, dest_dir: &Path) -> Result<usize> {
+        if self.is_locked() {
+            return Err(CoreError::VaultLocked);
+        }
+        fs::create_dir_all(dest_dir)?;
+        let list = self.list_notes("", None)?;
+        let mut used_names = std::collections::HashSet::new();
+        let mut exported = 0usize;
+
+        for meta in list {
+            if meta.locked {
+                continue;
+            }
+            let Ok(note) = self.load_note(meta.id) else {
+                continue;
+            };
+            let base = sanitize_export_filename(&note.title);
+            let mut filename = format!("{base}.md");
+            let mut n = 2u32;
+            while !used_names.insert(filename.to_lowercase()) {
+                filename = format!("{base}_{n}.md");
+                n += 1;
+            }
+            self.export_note_markdown(&note, &dest_dir.join(&filename))?;
+
+            if !note.attachments.is_empty() {
+                let att_out = dest_dir.join("attachments");
+                fs::create_dir_all(&att_out)?;
+                for att in &note.attachments {
+                    if let Ok(bytes) = self.read_attachment_bytes(att) {
+                        let safe_att = sanitize_export_filename(&att.filename);
+                        let _ = fs::write(att_out.join(safe_att), bytes);
+                    }
+                }
+            }
+            exported += 1;
+        }
+        Ok(exported)
+    }
 }
 
 fn map_meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteMetadata> {
@@ -1179,23 +1298,55 @@ fn map_meta_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteMetadata> {
     })
 }
 
-fn build_fts5_query(input: &str) -> String {
+fn build_fts5_query(input: &str) -> Option<String> {
     let tokens: Vec<String> = input
         .split_whitespace()
         .map(|w| {
-            let clean: String = w
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            clean
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '_')
+                .collect::<String>()
         })
-        .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"*", w))
+        .filter(|w| !w.is_empty() && w.chars().any(|c| c.is_alphanumeric()))
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
         .collect();
     if tokens.is_empty() {
-        "\"\"".to_string()
+        None
     } else {
-        tokens.join(" AND ")
+        Some(tokens.join(" AND "))
+    }
+}
+
+fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn sanitize_export_filename(name: &str) -> String {
+    let cleaned: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "Bez_tytulu".to_string()
+    } else {
+        trimmed.chars().take(80).collect()
     }
 }
 
@@ -1242,6 +1393,49 @@ mod tests {
 
         let by_chk = store.list_notes("snapper", None).unwrap();
         assert_eq!(by_chk.len(), 1);
+
+        // Edge-case FTS5 special chars must never panic or error.
+        for tricky in ["\"", "*", "***", "NEAR", "AND OR NOT", "---", "#linux", "100%", "_test"] {
+            let res = store.list_notes(tricky, None);
+            assert!(res.is_ok(), "query {tricky:?} failed: {res:?}");
+        }
+        assert_eq!(store.list_notes("#linux", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn backlinks_polish_rename_and_local_export() {
+        let dir = TempDir::new().unwrap();
+        let mut store = Storage::open(dir.path()).unwrap();
+
+        let mut target = Note::new_markdown("Łódź", &store.config().device_id);
+        target.body = "Notatka docelowa.".into();
+        store.save_note(&mut target).unwrap();
+
+        let mut source = Note::new_markdown("Plan podróży", &store.config().device_id);
+        source.body = "Odwiedzić [[łódź]] oraz [[Łódź|Centrum]].".into();
+        store.save_note(&mut source).unwrap();
+
+        let bls = store.find_backlinks(target.id, &target.title).unwrap();
+        assert_eq!(bls.len(), 1);
+        assert_eq!(bls[0].id, source.id);
+
+        let updated = store
+            .propagate_title_rename(target.id, "Łódź", "Gdańsk")
+            .unwrap();
+        assert_eq!(updated, 1);
+        target.title = "Gdańsk".into();
+        store.save_note(&mut target).unwrap();
+
+        let bls_after = store.find_backlinks(target.id, "Gdańsk").unwrap();
+        assert_eq!(bls_after.len(), 1);
+        let reloaded_src = store.load_note(source.id).unwrap();
+        assert!(reloaded_src.body.contains("[[Gdańsk]]"));
+        assert!(reloaded_src.body.contains("[[Gdańsk|Centrum]]"));
+
+        let export_dir = TempDir::new().unwrap();
+        let count = store.export_all_to_folder(export_dir.path()).unwrap();
+        assert_eq!(count, 2);
+        assert!(export_dir.path().join("Gdańsk.md").exists());
     }
 
     #[test]

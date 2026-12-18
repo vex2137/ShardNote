@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local, Utc};
 use shardnote_core::{
-    count_markdown_tasks, extract_outline, parse_markdown_blocks, Attachment, CanvasDoc,
-    CanvasEngine, MarkdownBlock, Note, NoteKind, PairedPeerRecord, Storage, StorageMode,
+    compute_text_stats, count_markdown_tasks, extract_outline, parse_markdown_blocks, Attachment,
+    CanvasDoc, CanvasEngine, MarkdownBlock, Note, NoteKind, PairedPeerRecord, Storage, StorageMode,
     SyncDigest, CANVAS_BG_DARK, CANVAS_BG_LIGHT,
 };
 use shardnote_sync::{SyncError, SyncNode, SyncStore};
@@ -122,8 +122,11 @@ impl SyncStore for StorageSyncAdapter {
 pub struct AppState {
     pub storage: Arc<Mutex<Storage>>,
     pub active_note: Option<Note>,
+    pub loaded_note_title: String,
     pub last_deleted_note: Option<Note>,
     pub pending_unlock_note_id: Option<Uuid>,
+    pub nav_history: Vec<Uuid>,
+    pub nav_index: Option<usize>,
     pub canvas: CanvasEngine,
     pub canvas_viewport: (u32, u32),
     pub search_query: String,
@@ -136,13 +139,114 @@ impl AppState {
         Self {
             storage,
             active_note: None,
+            loaded_note_title: String::new(),
             last_deleted_note: None,
             pending_unlock_note_id: None,
+            nav_history: Vec::new(),
+            nav_index: None,
             canvas: CanvasEngine::default(),
             canvas_viewport: (960, 620),
             search_query: String::new(),
             sync_node: None,
             rt,
+        }
+    }
+
+    pub fn push_history(&mut self, id: Uuid, ui: &MainWindow) {
+        if let Some(idx) = self.nav_index {
+            if self.nav_history.get(idx).copied() == Some(id) {
+                self.sync_nav_ui(ui);
+                return;
+            }
+            self.nav_history.truncate(idx + 1);
+        }
+        self.nav_history.push(id);
+        if self.nav_history.len() > 64 {
+            self.nav_history.remove(0);
+        }
+        self.nav_index = Some(self.nav_history.len().saturating_sub(1));
+        self.sync_nav_ui(ui);
+    }
+
+    pub fn step_history(&mut self, delta: isize) -> Option<Uuid> {
+        let idx = self.nav_index?;
+        let next = if delta < 0 {
+            idx.checked_sub(delta.unsigned_abs())?
+        } else {
+            let candidate = idx + delta as usize;
+            if candidate >= self.nav_history.len() {
+                return None;
+            }
+            candidate
+        };
+        self.nav_index = Some(next);
+        self.nav_history.get(next).copied()
+    }
+
+    pub fn sync_nav_ui(&self, ui: &MainWindow) {
+        let can_back = self.nav_index.is_some_and(|i| i > 0);
+        let can_fwd = self
+            .nav_index
+            .is_some_and(|i| i + 1 < self.nav_history.len());
+        ui.set_can_go_back(can_back);
+        ui.set_can_go_forward(can_fwd);
+    }
+
+    /// Flushes any uncommitted UI editor/canvas changes to disk and propagates `[[title]]` renames.
+    pub fn flush_active_note(&mut self, ui: &MainWindow) {
+        let mut dirty = self.canvas.take_dirty();
+        let mut rename_info: Option<(Uuid, String, String)> = None;
+
+        if let Some(note) = &mut self.active_note {
+            let ui_title = ui.get_note_title().to_string();
+            let ui_body = ui.get_note_body().to_string();
+            let ui_tags: Vec<String> = ui
+                .get_note_tags()
+                .split(',')
+                .map(|t| t.trim().trim_start_matches('#').to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+
+            if note.title != ui_title {
+                note.title = ui_title;
+                dirty = true;
+            }
+            if note.body != ui_body {
+                note.body = ui_body;
+                dirty = true;
+            }
+            if note.tags != ui_tags {
+                note.tags = ui_tags;
+                dirty = true;
+            }
+            if note.kind == NoteKind::Canvas || note.canvas.is_some() {
+                if note.canvas.as_ref() != Some(&self.canvas.doc) {
+                    note.canvas = Some(self.canvas.doc.clone());
+                    dirty = true;
+                }
+            }
+
+            let old_t = self.loaded_note_title.trim().to_string();
+            let new_t = note.title.trim().to_string();
+            if !old_t.is_empty()
+                && !new_t.is_empty()
+                && old_t.to_lowercase() != new_t.to_lowercase()
+            {
+                rename_info = Some((note.id, old_t, new_t));
+            }
+        }
+
+        if dirty {
+            self.save_active_note(ui);
+        }
+
+        if let Some((id, old_t, new_t)) = rename_info {
+            if let Ok(mut store) = self.storage.lock() {
+                let _ = store.propagate_title_rename(id, &old_t, &new_t);
+            }
+            self.loaded_note_title = new_t;
+            self.refresh_notes_list(ui);
+            self.refresh_preview_and_backlinks(ui);
         }
     }
 
@@ -206,11 +310,15 @@ impl AppState {
 
     pub fn load_active_note_into_ui(&mut self, ui: &MainWindow) {
         let Some(note) = &self.active_note else {
+            self.loaded_note_title.clear();
             ui.set_has_active_note(false);
             ui.set_selected_note_id(SharedString::new());
+            ui.set_editor_stats(SharedString::new());
+            self.sync_nav_ui(ui);
             return;
         };
 
+        self.loaded_note_title = note.title.clone();
         ui.set_has_active_note(true);
         ui.set_selected_note_id(SharedString::from(note.id.to_string()));
         ui.set_note_title(SharedString::from(note.title.clone()));
@@ -219,6 +327,7 @@ impl AppState {
         ui.set_note_is_locked(note.locked);
         ui.set_note_is_pinned(note.pinned);
         ui.set_active_mode(if note.kind == NoteKind::Canvas { 1 } else { 0 });
+        self.sync_nav_ui(ui);
 
         let chk: Vec<ChecklistItemData> = note
             .checklist
@@ -272,10 +381,14 @@ impl AppState {
             ui.set_preview_blocks(ModelRc::new(VecModel::<PreviewBlockData>::default()));
             ui.set_preview_task_done(0);
             ui.set_preview_task_total(0);
+            ui.set_editor_stats(SharedString::new());
             ui.set_note_outline(ModelRc::new(VecModel::<OutlineItemData>::default()));
             ui.set_note_backlinks(ModelRc::new(VecModel::<BacklinkData>::default()));
             return;
         };
+
+        let stats = compute_text_stats(&note.body);
+        ui.set_editor_stats(SharedString::from(stats.format_compact()));
 
         let (task_done, task_total) = count_markdown_tasks(&note.body);
         ui.set_preview_task_done(task_done as i32);
@@ -463,6 +576,44 @@ impl AppState {
                 });
             }
             list
+        } else if mode == 2 {
+            // Note Templates Picker
+            let templates = [
+                ("tpl:blank", "Pusta notatka", "Czysty dokument Markdown (.md)", "PUSTA"),
+                (
+                    "tpl:daily",
+                    "Notatka dzienna (Daily Note)",
+                    "Dzisiejsza data YYYY-MM-DD, sekcja zadań i notatek (#daily)",
+                    "Ctrl+D",
+                ),
+                (
+                    "tpl:checklist",
+                    "Lista zadań (To-Do)",
+                    "Gotowa lista z checkboxami - [ ] (#todo)",
+                    "LISTA",
+                ),
+                (
+                    "tpl:technical",
+                    "Notatka techniczna",
+                    "Problem / objawy / rozwiązanie / blok komend / [[powiązane]] (#tech)",
+                    "TECH",
+                ),
+            ];
+            templates
+                .into_iter()
+                .filter(|(_, title, sub, badge)| {
+                    q_lc.is_empty()
+                        || title.to_lowercase().contains(&q_lc)
+                        || sub.to_lowercase().contains(&q_lc)
+                        || badge.to_lowercase().contains(&q_lc)
+                })
+                .map(|(id, title, sub, badge)| PaletteItemData {
+                    id: SharedString::from(id),
+                    title: SharedString::from(title),
+                    subtitle: SharedString::from(sub),
+                    badge: SharedString::from(badge),
+                })
+                .collect()
         } else {
             // Command Palette (Ctrl+P)
             let is_pinned = self
@@ -472,6 +623,8 @@ impl AppState {
                 .unwrap_or(false);
             let commands = [
                 ("cmd:daily_note", "Notatka dzienna (Daily Note)", "Otwórz lub utwórz dzisiejszą notatkę YYYY-MM-DD", "Ctrl+D"),
+                ("cmd:templates", "Nowa notatka z szablonu...", "Pusta, Dzienna, Lista zadań, Notatka techniczna", "SZABLON"),
+                ("tpl:technical", "Szablon: Notatka techniczna", "Problem / rozwiązanie / komendy (#tech)", "TECH"),
                 ("cmd:new_note", "Nowa notatka Markdown", "Utwórz pusty dokument .md", "Ctrl+N"),
                 ("cmd:new_checklist_note", "Nowa lista zadań (+ Lista)", "Utwórz notatkę-listę z szablonem - [ ]", "LISTA"),
                 ("cmd:new_canvas", "Nowy szkic wektorowy", "Utwórz nowe płótno tiny-skia", "SZKIC"),
@@ -490,6 +643,18 @@ impl AppState {
                     },
                     "Przypięte notatki są zawsze na górze listy",
                     "★ PIN",
+                ),
+                (
+                    "cmd:export_note",
+                    "Eksportuj bieżącą notatkę do .md",
+                    "Zapisz czystą lokalną kopię Markdown",
+                    "EKSPORT",
+                ),
+                (
+                    "cmd:export_all",
+                    "Eksportuj całą bazę lokalnie (.md)",
+                    "Lokalna kopia wszystkich notatek i załączników bez chmury",
+                    "BACKUP",
                 ),
                 (
                     "cmd:toggle_theme",

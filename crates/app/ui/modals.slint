@@ -3,7 +3,7 @@ import { PeerData, DiscoveredPeerData, PaletteItemData } from "types.slint";
 import { ActionButton, DarkTextField, Badge } from "components.slint";
 
 export component QuickPaletteModal inherits Rectangle {
-    in property <int> mode: 0; // 0=Quick Switcher (Ctrl+O), 1=Command Palette (Ctrl+P)
+    in property <int> mode: 0; // 0=Quick Switcher (Ctrl+O), 1=Command Palette (Ctrl+P), 2=Szablony
     in-out property <string> query;
     in property <[PaletteItemData]> items;
     in-out property <int> selected-index: 0;
@@ -45,9 +45,9 @@ export component QuickPaletteModal inherits Rectangle {
 
         Rectangle {
             x: (parent.width - self.width) / 2;
-            y: min(88px, parent.height * 0.1);
-            width: min(parent.width - 32px, 560px);
-            height: min(parent.height - 120px, 420px);
+            y: min(56px, parent.height * 0.06);
+            width: min(parent.width - 20px, 560px);
+            height: min(parent.height - 64px, 420px);
             border-radius: Theme.radius-lg;
             border-width: 1px;
             border-color: Theme.accent;
@@ -64,14 +64,16 @@ export component QuickPaletteModal inherits Rectangle {
                     vertical-stretch: 0;
                     alignment: space-between;
                     Text {
-                        text: root.mode == 0 ? "QUICK SWITCHER (Ctrl+O)" : "PALETA KOMEND (Ctrl+P)";
+                        text: root.mode == 0 ? "QUICK SWITCHER (Ctrl+O)"
+                            : root.mode == 2 ? "SZABLONY NOTATEK"
+                            : "PALETA KOMEND (Ctrl+P)";
                         color: Theme.accent-hover;
                         font-size: 11px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
                     Text {
-                        text: "↑↓ wybór · Enter zatwierdź · Esc zamknij";
+                        text: "↑↓ wybór · Enter · Esc";
                         color: Theme.text-muted;
                         font-size: 10px;
                         vertical-alignment: center;
@@ -80,7 +82,9 @@ export component QuickPaletteModal inherits Rectangle {
 
                 palette-input := DarkTextField {
                     text <=> root.query;
-                    placeholder: root.mode == 0 ? "Wpisz tytuł notatki lub #tag..." : "Wpisz nazwę komendy...";
+                    placeholder: root.mode == 0 ? "Wpisz tytuł notatki lub #tag..."
+                        : root.mode == 2 ? "Filtruj szablony..."
+                        : "Wpisz nazwę komendy...";
                     edited(q) => {
                         root.selected-index = 0;
                         root.query-changed(q);
@@ -261,6 +265,7 @@ export component SettingsModal inherits Rectangle {
     callback close();
     callback set-dark-theme(bool);
     callback set-default-canvas-light(bool);
+    callback export-all-vault();
     callback apply-storage-mode(bool, string); // (encrypted_vault, password)
     callback toggle-app-lock(bool, string);    // (enable, password)
     callback set-note-lock(bool, string);      // (lock, password)
@@ -269,8 +274,8 @@ export component SettingsModal inherits Rectangle {
     TouchArea { clicked => { root.close(); } }
 
     Rectangle {
-        width: min(parent.width - 32px, 580px);
-        height: min(parent.height - 32px, 640px);
+        width: min(parent.width - 20px, 580px);
+        height: min(parent.height - 24px, 660px);
         border-radius: Theme.radius-lg;
         border-width: 1px;
         border-color: Theme.border;
@@ -364,13 +369,13 @@ export component SettingsModal inherits Rectangle {
                                     horizontal-stretch: 1;
                                 }
                                 ActionButton {
-                                    label: "Ciemne (#12141C)";
+                                    label: "Ciemne";
                                     compact: true;
                                     active: !root.default-canvas-light;
                                     clicked => { root.set-default-canvas-light(false); }
                                 }
                                 ActionButton {
-                                    label: "Jasne (#F8FAFC)";
+                                    label: "Jasne";
                                     compact: true;
                                     active: root.default-canvas-light;
                                     clicked => { root.set-default-canvas-light(true); }
@@ -379,7 +384,7 @@ export component SettingsModal inherits Rectangle {
                         }
                     }
 
-                    // Vault Path
+                    // Vault Path & Local Backup Export
                     Rectangle {
                         border-radius: Theme.radius-md;
                         border-width: 1px;
@@ -388,9 +393,9 @@ export component SettingsModal inherits Rectangle {
 
                         VerticalLayout {
                             padding: 14px;
-                            spacing: 6px;
+                            spacing: 8px;
                             Text {
-                                text: "Ścieżka lokalnego Vaulta";
+                                text: "Ścieżka lokalnego Vaulta i eksport (.md)";
                                 color: Theme.text-primary;
                                 font-size: 13px;
                                 font-weight: 600;
@@ -400,8 +405,13 @@ export component SettingsModal inherits Rectangle {
                                 read-only: true;
                                 height: 32px;
                             }
+                            ActionButton {
+                                label: "Eksportuj całą bazę lokalnie (.md)";
+                                compact: true;
+                                clicked => { root.export-all-vault(); }
+                            }
                             Text {
-                                text: "Możesz nadpisać katalog zmienną środowiskową SHARDNOTE_DATA_DIR.";
+                                text: "Katalog można nadpisać zmienną SHARDNOTE_DATA_DIR.";
                                 color: Theme.text-muted;
                                 font-size: 11px;
                                 wrap: word-wrap;
@@ -553,7 +563,8 @@ export component SettingsModal inherits Rectangle {
                             for item in [
                                 { key: "Ctrl + D", desc: "Notatka dzienna (Daily Note YYYY-MM-DD)" },
                                 { key: "Ctrl + O", desc: "Quick Switcher — skok do notatki / #tagu" },
-                                { key: "Ctrl + P", desc: "Paleta komend" },
+                                { key: "Ctrl + P", desc: "Paleta komend i szablony" },
+                                { key: "Alt + ← / →", desc: "Wstecz / Dalej w historii notatek" },
                                 { key: "Ctrl + S", desc: "Zapisz bieżącą notatkę / szkic" },
                                 { key: "Ctrl + N", desc: "Utwórz nową notatkę Markdown" },
                                 { key: "Ctrl + K", desc: "Fokus na wyszukiwarkę FTS5" },

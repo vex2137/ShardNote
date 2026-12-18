@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Local, Utc};
 use shardnote_core::{
-    toggle_markdown_task_line, CanvasTool, ChecklistItem, CoreError, Note, NoteKind, Storage,
-    StorageMode, CANVAS_BG_DARK, CANVAS_BG_LIGHT,
+    sanitize_export_filename, toggle_markdown_task_line, CanvasTool, ChecklistItem, CoreError,
+    Note, NoteKind, NoteTemplate, Storage, StorageMode, CANVAS_BG_DARK, CANVAS_BG_LIGHT,
 };
 use shardnote_sync::{PairingTicket, SyncEvent, SyncNode};
 use slint::{ComponentHandle, SharedString};
@@ -22,11 +22,19 @@ slint::include_modules!();
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub fn android_main(app: slint::android::AndroidApp) {
-    if let Some(dir) = app.internal_data_path() {
+    if let Some(dir) = app
+        .internal_data_path()
+        .or_else(|| app.external_data_path())
+    {
         std::env::set_var("SHARDNOTE_DATA_DIR", dir);
     }
-    slint::android::init(app).expect("Failed to initialize Slint Android backend");
-    run().expect("ShardNote Android runtime failed");
+    if let Err(err) = slint::android::init(app) {
+        eprintln!("ShardNote Android backend init error: {err}");
+        return;
+    }
+    if let Err(err) = run() {
+        eprintln!("ShardNote Android runtime error: {err}");
+    }
 }
 
 pub fn run() -> Result<(), slint::PlatformError> {
@@ -34,14 +42,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
-            .expect("Failed to create Tokio runtime"),
+            .map_err(|e| slint::PlatformError::Other(format!("Tokio runtime error: {e}")))?,
     );
 
     let data_dir = Storage::default_data_dir();
-    let mut storage = Storage::open(&data_dir).expect("Failed to open ShardNote local storage");
+    let mut storage = Storage::open(&data_dir)
+        .map_err(|e| slint::PlatformError::Other(format!("Storage open error: {e}")))?;
     let sync_key = storage
         .get_or_init_sync_secret_key()
-        .expect("Failed to init sync key");
+        .map_err(|e| slint::PlatformError::Other(format!("Sync key init error: {e}")))?;
 
     // Seed an initial local welcome note on first start if unlocked and empty.
     if !storage.is_locked() {
@@ -81,8 +90,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     if let Some(first) = list.first() {
                         if !first.locked {
                             if let Ok(note) = guard.load_note(first.id) {
+                                let id = note.id;
                                 drop(guard);
                                 st.active_note = Some(note);
+                                st.push_history(id, &window);
                                 st.load_active_note_into_ui(&window);
                             }
                         }
@@ -215,22 +226,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = window.as_weak();
         window.on_new_markdown_note(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let mut s = st.borrow_mut();
-            let note = {
-                let Ok(mut store) = s.storage.lock() else {
-                    return;
-                };
-                if store.is_locked() {
-                    return;
-                }
-                let mut n = Note::new_markdown("Nowa notatka", &store.config().device_id);
-                let _ = store.save_note(&mut n);
-                n
-            };
-            s.active_note = Some(note);
-            ui.set_view_mode(0);
-            s.load_active_note_into_ui(&ui);
-            s.refresh_notes_list(&ui);
+            create_from_template(&st, &ui, &ui_w, NoteTemplate::Blank);
         });
     }
 
@@ -239,29 +235,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = window.as_weak();
         window.on_new_checklist_note(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let mut s = st.borrow_mut();
-            let note = {
-                let Ok(mut store) = s.storage.lock() else {
-                    return;
-                };
-                if store.is_locked() {
-                    return;
-                }
-                let mut n = Note::new_markdown("Lista zadań", &store.config().device_id);
-                n.tags = vec!["todo".into()];
-                n.body = "- [ ] ".into();
-                let _ = store.save_note(&mut n);
-                n
-            };
-            let cursor_pos = note.body.len() as i32;
-            s.active_note = Some(note);
-            ui.set_view_mode(0);
-            s.load_active_note_into_ui(&ui);
-            s.refresh_notes_list(&ui);
+            create_from_template(&st, &ui, &ui_w, NoteTemplate::Checklist);
+        });
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let ui_w = window.as_weak();
+        window.on_open_templates(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            ui.set_palette_mode(2);
+            ui.set_palette_query(SharedString::new());
+            st.borrow().refresh_palette_items(&ui, 2, "");
+            ui.set_show_palette_modal(true);
             let ui_f = ui_w.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(u) = ui_f.upgrade() {
-                    u.invoke_focus_editor_selection(cursor_pos, cursor_pos);
+                    u.invoke_focus_palette_input();
                 }
             });
         });
@@ -272,35 +262,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = window.as_weak();
         window.on_open_daily_note(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let today = Local::now().format("%Y-%m-%d").to_string();
-            let existing_id = st
-                .borrow()
-                .storage
-                .lock()
-                .ok()
-                .and_then(|store| store.find_note_by_title(&today).ok().flatten());
-            if let Some(id) = existing_id {
-                ui.invoke_select_note(SharedString::from(id.to_string()));
-                return;
-            }
-            let mut s = st.borrow_mut();
-            let note = {
-                let Ok(mut store) = s.storage.lock() else {
-                    return;
-                };
-                if store.is_locked() {
-                    return;
-                }
-                let mut n = Note::new_markdown(today.clone(), &store.config().device_id);
-                n.tags = vec!["daily".into()];
-                n.body = format!("# {today}\n\n## Zadania\n- [ ] \n\n## Notatki\n");
-                let _ = store.save_note(&mut n);
-                n
-            };
-            s.active_note = Some(note);
-            ui.set_view_mode(0);
-            s.load_active_note_into_ui(&ui);
-            s.refresh_notes_list(&ui);
+            create_from_template(&st, &ui, &ui_w, NoteTemplate::Daily);
         });
     }
 
@@ -310,6 +272,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         window.on_new_canvas_note(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut s = st.borrow_mut();
+            s.flush_active_note(&ui);
             let note = {
                 let Ok(mut store) = s.storage.lock() else {
                     return;
@@ -328,7 +291,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let _ = store.save_note(&mut n);
                 n
             };
+            let id = note.id;
             s.active_note = Some(note);
+            s.push_history(id, &ui);
             s.load_active_note_into_ui(&ui);
             s.refresh_notes_list(&ui);
         });
@@ -342,24 +307,183 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Ok(id) = Uuid::parse_str(id_str.as_str()) else {
                 return;
             };
-            let mut s = st.borrow_mut();
-            let loaded = {
-                let Ok(store) = s.storage.lock() else { return };
-                store.load_note(id)
+            open_note_by_id(&st, &ui, id, true);
+        });
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let ui_w = window.as_weak();
+        window.on_nav_back(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let target = {
+                let mut s = st.borrow_mut();
+                s.flush_active_note(&ui);
+                let next = s.step_history(-1);
+                s.sync_nav_ui(&ui);
+                next
             };
-            match loaded {
-                Ok(note) => {
-                    s.pending_unlock_note_id = None;
-                    s.active_note = Some(note);
-                    s.load_active_note_into_ui(&ui);
+            if let Some(id) = target {
+                open_note_by_id(&st, &ui, id, false);
+            }
+        });
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let ui_w = window.as_weak();
+        window.on_nav_forward(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let target = {
+                let mut s = st.borrow_mut();
+                s.flush_active_note(&ui);
+                let next = s.step_history(1);
+                s.sync_nav_ui(&ui);
+                next
+            };
+            if let Some(id) = target {
+                open_note_by_id(&st, &ui, id, false);
+            }
+        });
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let ui_w = window.as_weak();
+        window.on_export_note(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (note_opt, storage_arc, rt_arc) = {
+                let mut s = st.borrow_mut();
+                s.flush_active_note(&ui);
+                (
+                    s.active_note.clone(),
+                    Arc::clone(&s.storage),
+                    Arc::clone(&s.rt),
+                )
+            };
+            let Some(note) = note_opt else { return };
+            let suggested = format!("{}.md", sanitize_export_filename(&note.title));
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let ui_inner = ui_w.clone();
+                rt_arc.spawn(async move {
+                    if let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_file_name(&suggested)
+                        .add_filter("Markdown", &["md"])
+                        .save_file()
+                        .await
+                    {
+                        let dest = handle.path().to_path_buf();
+                        let res = storage_arc
+                            .lock()
+                            .ok()
+                            .map(|store| store.export_note_markdown(&note, &dest));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_inner.upgrade() {
+                                match res {
+                                    Some(Ok(())) => u.set_editor_status(SharedString::from(
+                                        format!("Wyeksportowano: {}", dest.display()),
+                                    )),
+                                    Some(Err(e)) => u.set_editor_status(SharedString::from(
+                                        format!("Błąd eksportu: {e}"),
+                                    )),
+                                    None => {}
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            #[cfg(target_os = "android")]
+            {
+                let _ = rt_arc;
+                let res = storage_arc.lock().ok().map(|store| {
+                    let dest = store.root_dir().join("exports").join(&suggested);
+                    store.export_note_markdown(&note, &dest).map(|_| dest)
+                });
+                match res {
+                    Some(Ok(dest)) => ui.set_editor_status(SharedString::from(format!(
+                        "Wyeksportowano: {}",
+                        dest.display()
+                    ))),
+                    Some(Err(e)) => {
+                        ui.set_editor_status(SharedString::from(format!("Błąd eksportu: {e}")))
+                    }
+                    None => {}
                 }
-                Err(CoreError::NoteLocked(_)) => {
-                    s.pending_unlock_note_id = Some(id);
-                    ui.set_unlock_error(SharedString::new());
-                    ui.set_show_note_unlock_modal(true);
-                }
-                Err(e) => {
-                    ui.set_editor_status(SharedString::from(format!("Błąd: {e}")));
+            }
+        });
+    }
+
+    {
+        let st = Rc::clone(&state);
+        let ui_w = window.as_weak();
+        window.on_export_all_vault(move || {
+            let Some(ui) = ui_w.upgrade() else { return };
+            let (storage_arc, rt_arc) = {
+                let mut s = st.borrow_mut();
+                s.flush_active_note(&ui);
+                (Arc::clone(&s.storage), Arc::clone(&s.rt))
+            };
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let ui_inner = ui_w.clone();
+                rt_arc.spawn(async move {
+                    if let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await {
+                        let stamp = Local::now().format("%Y-%m-%d_%H%M").to_string();
+                        let dest = handle.path().join(format!("ShardNote_backup_{stamp}"));
+                        let res = storage_arc
+                            .lock()
+                            .ok()
+                            .map(|store| store.export_all_to_folder(&dest));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(u) = ui_inner.upgrade() {
+                                match res {
+                                    Some(Ok(count)) => {
+                                        let msg = format!(
+                                            "Wyeksportowano {count} notatek do {}",
+                                            dest.display()
+                                        );
+                                        u.set_settings_feedback(SharedString::from(msg.clone()));
+                                        u.set_editor_status(SharedString::from(msg));
+                                    }
+                                    Some(Err(e)) => {
+                                        u.set_settings_feedback(SharedString::from(format!(
+                                            "Błąd eksportu: {e}"
+                                        )));
+                                    }
+                                    None => {}
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            #[cfg(target_os = "android")]
+            {
+                let _ = rt_arc;
+                let stamp = Local::now().format("%Y-%m-%d_%H%M").to_string();
+                let res = storage_arc.lock().ok().map(|store| {
+                    let dest = store
+                        .root_dir()
+                        .join("exports")
+                        .join(format!("ShardNote_backup_{stamp}"));
+                    store
+                        .export_all_to_folder(&dest)
+                        .map(|count| (count, dest))
+                });
+                match res {
+                    Some(Ok((count, dest))) => {
+                        let msg = format!("Wyeksportowano {count} notatek do {}", dest.display());
+                        ui.set_settings_feedback(SharedString::from(msg.clone()));
+                        ui.set_editor_status(SharedString::from(msg));
+                    }
+                    Some(Err(e)) => {
+                        ui.set_settings_feedback(SharedString::from(format!("Błąd eksportu: {e}")))
+                    }
+                    None => {}
                 }
             }
         });
@@ -560,6 +684,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if title.is_empty() {
                 return;
             }
+            st.borrow_mut().flush_active_note(&ui);
             let existing_id = st
                 .borrow()
                 .storage
@@ -567,7 +692,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 .ok()
                 .and_then(|store| store.find_note_by_title(&title).ok().flatten());
             if let Some(id) = existing_id {
-                ui.invoke_select_note(SharedString::from(id.to_string()));
+                open_note_by_id(&st, &ui, id, true);
                 return;
             }
             let mut s = st.borrow_mut();
@@ -583,7 +708,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 let _ = store.save_note(&mut n);
                 n
             };
+            let id = note.id;
             s.active_note = Some(note);
+            s.push_history(id, &ui);
             ui.set_view_mode(0);
             s.load_active_note_into_ui(&ui);
             s.refresh_notes_list(&ui);
@@ -638,6 +765,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
 
     {
+        let st = Rc::clone(&state);
         let ui_w = window.as_weak();
         window.on_palette_execute(move |item_id| {
             let Some(ui) = ui_w.upgrade() else { return };
@@ -649,15 +777,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 ui.invoke_open_wikilink(SharedString::from(title));
             } else {
                 match id {
-                    "cmd:daily_note" => ui.invoke_open_daily_note(),
+                    "tpl:blank" => create_from_template(&st, &ui, &ui_w, NoteTemplate::Blank),
+                    "tpl:daily" | "cmd:daily_note" => {
+                        create_from_template(&st, &ui, &ui_w, NoteTemplate::Daily)
+                    }
+                    "tpl:checklist" | "cmd:new_checklist_note" => {
+                        create_from_template(&st, &ui, &ui_w, NoteTemplate::Checklist)
+                    }
+                    "tpl:technical" => {
+                        create_from_template(&st, &ui, &ui_w, NoteTemplate::Technical)
+                    }
+                    "cmd:templates" => ui.invoke_open_templates(),
                     "cmd:new_note" => ui.invoke_new_markdown_note(),
-                    "cmd:new_checklist_note" => ui.invoke_new_checklist_note(),
                     "cmd:new_canvas" => ui.invoke_new_canvas_note(),
                     "cmd:toggle_preview" => {
                         let next = (ui.get_view_mode() + 1) % 3;
                         ui.invoke_set_view_mode(next);
                     }
                     "cmd:toggle_pin" => ui.invoke_toggle_pin_note(),
+                    "cmd:export_note" => ui.invoke_export_note(),
+                    "cmd:export_all" => ui.invoke_export_all_vault(),
                     "cmd:toggle_theme" => {
                         let next = !ui.get_dark_theme();
                         ui.invoke_set_dark_theme(next);
@@ -680,7 +819,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = window.as_weak();
         window.on_save_now(move || {
             if let Some(ui) = ui_w.upgrade() {
-                st.borrow_mut().save_active_note(&ui);
+                let mut s = st.borrow_mut();
+                s.flush_active_note(&ui);
+                s.save_active_note(&ui);
             }
         });
     }
@@ -780,13 +921,17 @@ pub fn run() -> Result<(), slint::PlatformError> {
         window.on_attach_file(move || {
             #[cfg(not(target_os = "android"))]
             {
-                let s = st.borrow();
-                let Some(note_id) = s.active_note.as_ref().map(|n| n.id) else {
-                    return;
+                let Some(ui) = ui_w.upgrade() else { return };
+                let (note_id, storage_arc, rt_arc) = {
+                    let mut s = st.borrow_mut();
+                    s.flush_active_note(&ui);
+                    let Some(id) = s.active_note.as_ref().map(|n| n.id) else {
+                        return;
+                    };
+                    (id, Arc::clone(&s.storage), Arc::clone(&s.rt))
                 };
-                let storage_arc = Arc::clone(&s.storage);
                 let ui_inner = ui_w.clone();
-                s.rt.spawn(async move {
+                rt_arc.spawn(async move {
                     if let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await {
                         let path = handle.path().to_path_buf();
                         let res = {
@@ -800,9 +945,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
                             if let Some(ui) = ui_inner.upgrade() {
                                 match res {
                                     Some(Ok(_)) => {
-                                        ui.invoke_select_note(SharedString::from(
-                                            note_id.to_string(),
-                                        ));
                                         ui.invoke_refresh_sync_info();
                                     }
                                     Some(Err(e)) => {
@@ -1143,10 +1285,13 @@ pub fn run() -> Result<(), slint::PlatformError> {
         window.on_lock_app_now(move || {
             let Some(ui) = ui_w.upgrade() else { return };
             let mut s = st.borrow_mut();
+            s.flush_active_note(&ui);
             if let Ok(mut store) = s.storage.lock() {
                 store.lock_vault();
             }
             s.active_note = None;
+            s.nav_history.clear();
+            s.nav_index = None;
             s.load_active_note_into_ui(&ui);
             s.sync_security_ui(&ui);
             s.refresh_notes_list(&ui);
@@ -1382,7 +1527,23 @@ pub fn run() -> Result<(), slint::PlatformError> {
         let ui_w = window.as_weak();
         window.on_refresh_sync_info(move || {
             let Some(ui) = ui_w.upgrade() else { return };
-            let s = st.borrow();
+            let mut s = st.borrow_mut();
+            // Reload active note if modified externally (e.g. attachment added or P2P sync pulled update).
+            if let Some(cur) = &s.active_note {
+                let cur_id = cur.id;
+                let cur_hash = cur.content_hash.clone();
+                let updated = s
+                    .storage
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.load_note(cur_id).ok());
+                if let Some(disk_note) = updated {
+                    if disk_note.content_hash != cur_hash && !disk_note.deleted {
+                        s.active_note = Some(disk_note);
+                        s.load_active_note_into_ui(&ui);
+                    }
+                }
+            }
             s.refresh_peers_ui(&ui);
             s.refresh_notes_list(&ui);
         });
@@ -1531,6 +1692,100 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
 
     window.run()
+}
+
+fn open_note_by_id(
+    st: &Rc<RefCell<AppState>>,
+    ui: &MainWindow,
+    id: Uuid,
+    record_history: bool,
+) {
+    let mut s = st.borrow_mut();
+    if s.active_note.as_ref().map(|n| n.id) == Some(id) {
+        s.sync_nav_ui(ui);
+        return;
+    }
+    s.flush_active_note(ui);
+    let loaded = {
+        let Ok(store) = s.storage.lock() else { return };
+        store.load_note(id)
+    };
+    match loaded {
+        Ok(note) => {
+            let opened_id = note.id;
+            s.pending_unlock_note_id = None;
+            s.active_note = Some(note);
+            if record_history {
+                s.push_history(opened_id, ui);
+            } else {
+                s.sync_nav_ui(ui);
+            }
+            s.load_active_note_into_ui(ui);
+        }
+        Err(CoreError::NoteLocked(_)) => {
+            s.pending_unlock_note_id = Some(id);
+            ui.set_unlock_error(SharedString::new());
+            ui.set_show_note_unlock_modal(true);
+        }
+        Err(e) => {
+            ui.set_editor_status(SharedString::from(format!("Błąd: {e}")));
+        }
+    }
+}
+
+fn create_from_template(
+    st: &Rc<RefCell<AppState>>,
+    ui: &MainWindow,
+    ui_w: &slint::Weak<MainWindow>,
+    template: NoteTemplate,
+) {
+    st.borrow_mut().flush_active_note(ui);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+
+    if template == NoteTemplate::Daily {
+        let existing_id = st
+            .borrow()
+            .storage
+            .lock()
+            .ok()
+            .and_then(|store| store.find_note_by_title(&today).ok().flatten());
+        if let Some(id) = existing_id {
+            open_note_by_id(st, ui, id, true);
+            return;
+        }
+    }
+
+    let (title, tags, body) = template.build(&today);
+    let mut s = st.borrow_mut();
+    let note = {
+        let Ok(mut store) = s.storage.lock() else {
+            return;
+        };
+        if store.is_locked() {
+            return;
+        }
+        let mut n = Note::new_markdown(title, &store.config().device_id);
+        n.tags = tags;
+        n.body = body;
+        let _ = store.save_note(&mut n);
+        n
+    };
+    let id = note.id;
+    let cursor_pos = note.body.len() as i32;
+    s.active_note = Some(note);
+    s.push_history(id, ui);
+    ui.set_view_mode(0);
+    s.load_active_note_into_ui(ui);
+    s.refresh_notes_list(ui);
+
+    if matches!(template, NoteTemplate::Checklist | NoteTemplate::Blank) {
+        let ui_f = ui_w.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(u) = ui_f.upgrade() {
+                u.invoke_focus_editor_selection(cursor_pos, cursor_pos);
+            }
+        });
+    }
 }
 
 fn clamp_char_boundary(s: &str, raw: i32) -> usize {

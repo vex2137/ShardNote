@@ -177,7 +177,10 @@ impl CanvasEngine {
         }
 
         if let Some(stroke) = self.active_stroke.take() {
-            let layer_idx = self.doc.active_layer.min(self.doc.layers.len() - 1);
+            if self.doc.layers.is_empty() {
+                self.doc.layers.push(Layer::new("Warstwa 1"));
+            }
+            let layer_idx = self.doc.active_layer.min(self.doc.layers.len().saturating_sub(1));
             if let Some(layer) = self.doc.layers.get_mut(layer_idx) {
                 layer.strokes.push(stroke.clone());
                 self.undo_stack.push(HistoryOp::AddStroke { layer_idx, stroke });
@@ -357,7 +360,9 @@ impl CanvasEngine {
     pub fn render_rgba(&self, width: u32, height: u32) -> (Vec<u8>, u32, u32) {
         let w = width.clamp(64, 3840);
         let h = height.clamp(64, 2160);
-        let mut out = Pixmap::new(w, h).expect("clamped pixmap dimensions are valid");
+        let Some(mut out) = Pixmap::new(w, h) else {
+            return (Vec::new(), 0, 0);
+        };
 
         let [br, bg, bb, ba] = self.doc.background;
         out.fill(Color::from_rgba8(br, bg, bb, ba));

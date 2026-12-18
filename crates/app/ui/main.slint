@@ -66,6 +66,9 @@ export component MainWindow inherits Window {
     in property <[ChecklistItemData]> checklist;
     in property <[AttachmentData]> attachments;
     in property <string> editor-status;
+    in property <string> editor-stats;
+    in property <bool> can-go-back: false;
+    in property <bool> can-go-forward: false;
 
     // Undo Delete Banner state
     in-out property <bool> undo-delete-visible: false;
@@ -118,8 +121,13 @@ export component MainWindow inherits Window {
     callback filter-by-tag(string);
     callback new-markdown-note();
     callback new-checklist-note();
+    callback open-templates();
     callback new-canvas-note();
     callback open-daily-note();
+    callback nav-back();
+    callback nav-forward();
+    callback export-note();
+    callback export-all-vault();
     callback select-note(string);
     callback delete-note(string);
     callback undo-delete-note();
@@ -205,6 +213,16 @@ export component MainWindow inherits Window {
                 root.show-palette-modal = false;
                 return accept;
             }
+            if (!root.vault-locked && ev.modifiers.alt && !ev.modifiers.control) {
+                if (ev.text == Key.LeftArrow) {
+                    root.nav-back();
+                    return accept;
+                }
+                if (ev.text == Key.RightArrow) {
+                    root.nav-forward();
+                    return accept;
+                }
+            }
             if (!root.vault-locked && ev.modifiers.control) {
                 if (ev.text == "d" || ev.text == "D") {
                     root.open-daily-note();
@@ -268,6 +286,7 @@ export component MainWindow inherits Window {
                 filter-by-tag(t) => { root.filter-by-tag(t); }
                 new-markdown-note => { root.new-markdown-note(); }
                 new-checklist-note => { root.new-checklist-note(); }
+                open-templates => { root.open-templates(); }
                 new-canvas-note => { root.new-canvas-note(); }
                 select-note(id) => { root.select-note(id); }
                 delete-note(id) => { root.delete-note(id); }
@@ -387,6 +406,9 @@ export component MainWindow inherits Window {
                     checklist: root.checklist;
                     attachments: root.attachments;
                     status-text: root.editor-status;
+                    editor-stats: root.editor-stats;
+                    can-go-back: root.can-go-back;
+                    can-go-forward: root.can-go-forward;
 
                     title-edited(v) => { root.title-edited(v); }
                     tags-edited(v) => { root.tags-edited(v); }
@@ -395,6 +417,9 @@ export component MainWindow inherits Window {
                     body-copied => { root.body-copied(); }
                     set-view-mode(m) => { root.set-view-mode(m); }
                     toggle-pin-note => { root.toggle-pin-note(); }
+                    nav-back => { root.nav-back(); }
+                    nav-forward => { root.nav-forward(); }
+                    export-note => { root.export-note(); }
                     toggle-preview-task(idx) => { root.toggle-preview-task(idx); }
                     open-wikilink(t) => { root.open-wikilink(t); }
                     select-backlink(id) => { root.select-note(id); }
@@ -479,6 +504,10 @@ export component MainWindow inherits Window {
             new-checklist-note => {
                 root.mobile-sidebar-open = false;
                 root.new-checklist-note();
+            }
+            open-templates => {
+                root.mobile-sidebar-open = false;
+                root.open-templates();
             }
             new-canvas-note => {
                 root.mobile-sidebar-open = false;
@@ -568,6 +597,7 @@ export component MainWindow inherits Window {
         close => { root.show-settings-modal = false; }
         set-dark-theme(d) => { root.set-dark-theme(d); }
         set-default-canvas-light(l) => { root.set-default-canvas-light(l); }
+        export-all-vault => { root.export-all-vault(); }
         apply-storage-mode(enc, pwd) => { root.apply-storage-mode(enc, pwd); }
         toggle-app-lock(en, pwd) => { root.toggle-app-lock(en, pwd); }
         set-note-lock(lk, pwd) => { root.set-note-lock(lk, pwd); }

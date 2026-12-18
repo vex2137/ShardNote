@@ -15,6 +15,7 @@ export component Sidebar inherits Rectangle {
     callback filter-by-tag(string);
     callback new-markdown-note();
     callback new-checklist-note();
+    callback open-templates();
     callback new-canvas-note();
     callback select-note(string);
     callback delete-note(string);
@@ -102,34 +103,48 @@ export component Sidebar inherits Rectangle {
             }
         }
 
-        // Quick Actions Row (+ Notatka / + Lista / + Szkic / Sync)
-        HorizontalLayout {
+        // Quick Actions (2 clean touch-friendly rows)
+        VerticalLayout {
             vertical-stretch: 0;
             spacing: 5px;
-            ActionButton {
-                label: "+ Notatka";
-                primary: true;
-                compact: true;
-                horizontal-stretch: 1;
-                clicked => { root.new-markdown-note(); }
+
+            HorizontalLayout {
+                spacing: 5px;
+                ActionButton {
+                    label: "+ Notatka";
+                    primary: true;
+                    compact: true;
+                    horizontal-stretch: 1;
+                    clicked => { root.new-markdown-note(); }
+                }
+                ActionButton {
+                    label: "+ Lista";
+                    compact: true;
+                    horizontal-stretch: 0;
+                    clicked => { root.new-checklist-note(); }
+                }
+                ActionButton {
+                    label: "Szablony";
+                    compact: true;
+                    horizontal-stretch: 0;
+                    clicked => { root.open-templates(); }
+                }
             }
-            ActionButton {
-                label: "+ Lista";
-                compact: true;
-                horizontal-stretch: 0;
-                clicked => { root.new-checklist-note(); }
-            }
-            ActionButton {
-                label: "+ Szkic";
-                compact: true;
-                horizontal-stretch: 0;
-                clicked => { root.new-canvas-note(); }
-            }
-            ActionButton {
-                label: root.sync-badge == "" ? "Sync" : root.sync-badge;
-                compact: true;
-                horizontal-stretch: 0;
-                clicked => { root.open-sync-modal(); }
+
+            HorizontalLayout {
+                spacing: 5px;
+                ActionButton {
+                    label: "+ Szkic";
+                    compact: true;
+                    horizontal-stretch: 1;
+                    clicked => { root.new-canvas-note(); }
+                }
+                ActionButton {
+                    label: root.sync-badge == "" ? "Sync P2P" : root.sync-badge;
+                    compact: true;
+                    horizontal-stretch: 1;
+                    clicked => { root.open-sync-modal(); }
+                }
             }
         }
 
