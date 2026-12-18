@@ -1,0 +1,35 @@
+[package]
+name = "shardnote-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "shardnote_app"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "shardnote"
+path = "src/main.rs"
+
+[dependencies]
+shardnote-core = { path = "../core" }
+shardnote-sync = { path = "../sync" }
+slint = "1.9"
+qrcode = { version = "0.14", default-features = false }
+blake3.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+slint = { version = "1.9", features = ["backend-winit-wayland", "unstable-winit-030"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1.9", features = ["backend-android-activity-06"] }
+
+[build-dependencies]
+slint-build = "1.9"

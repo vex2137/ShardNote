@@ -1,0 +1,632 @@
+import { Theme } from "theme.slint";
+import {
+    NoteSummary,
+    ChecklistItemData,
+    AttachmentData,
+    LayerData,
+    PeerData,
+    DiscoveredPeerData,
+    PreviewBlockData,
+    OutlineItemData,
+    BacklinkData,
+    PaletteItemData,
+} from "types.slint";
+import { ActionButton } from "components.slint";
+import { Sidebar } from "sidebar.slint";
+import { EditorView } from "editor.slint";
+import { CanvasView } from "canvas_view.slint";
+import { UnlockOverlay, SettingsModal, SyncModal, QuickPaletteModal } from "modals.slint";
+
+export {
+    Theme,
+    NoteSummary,
+    ChecklistItemData,
+    AttachmentData,
+    LayerData,
+    PeerData,
+    DiscoveredPeerData,
+    PreviewBlockData,
+    OutlineItemData,
+    BacklinkData,
+    PaletteItemData,
+}
+
+export component MainWindow inherits Window {
+    title: "ShardNote";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1280px;
+    preferred-height: 780px;
+    min-width: 360px;
+    min-height: 540px;
+    background: Theme.bg;
+
+    // Responsive layout for Android portrait vs 1080p Desktop
+    property <bool> is-narrow: self.width < 760px;
+    in-out property <bool> mobile-sidebar-open: false;
+
+    // Sidebar & Notes state
+    in property <[NoteSummary]> notes;
+    in property <string> selected-note-id;
+    in-out property <string> search-query;
+    in property <bool> has-active-note;
+    in property <int> active-mode: 0; // 0=Markdown, 1=Canvas
+
+    // Active Note Editor state
+    in-out property <string> note-title;
+    in-out property <string> note-tags;
+    in-out property <string> note-body;
+    in property <bool> note-is-locked;
+    in property <bool> note-is-pinned;
+    in-out property <int> view-mode: 0; // 0=Edycja, 1=Split, 2=Podgląd
+    in property <[PreviewBlockData]> preview-blocks;
+    in property <int> preview-task-done: 0;
+    in property <int> preview-task-total: 0;
+    in property <[OutlineItemData]> note-outline;
+    in property <[BacklinkData]> note-backlinks;
+    in property <[ChecklistItemData]> checklist;
+    in property <[AttachmentData]> attachments;
+    in property <string> editor-status;
+
+    // Undo Delete Banner state
+    in-out property <bool> undo-delete-visible: false;
+    in property <string> undo-delete-title;
+
+    // Quick Switcher / Command Palette state
+    in-out property <bool> show-palette-modal: false;
+    in property <int> palette-mode: 0;
+    in-out property <string> palette-query;
+    in property <[PaletteItemData]> palette-items;
+    in-out property <int> palette-selected-index: 0;
+
+    // Canvas state
+    in property <image> canvas-image;
+    in property <int> canvas-tool: 0;
+    in property <int> canvas-color-idx: 0;
+    in property <float> canvas-stroke-width: 4.0;
+    in property <string> canvas-zoom-label: "100%";
+    in property <bool> canvas-can-undo: false;
+    in property <bool> canvas-can-redo: false;
+    in property <bool> canvas-light-bg: false;
+    in property <[LayerData]> canvas-layers;
+
+    // Security, Appearance & Vault state
+    in property <bool> vault-locked: false;
+    in property <bool> vault-encrypted: false;
+    in property <bool> app-lock-enabled: false;
+    in property <bool> dark-theme: true;
+    in property <bool> default-canvas-light: false;
+    in property <string> data-dir;
+    in-out property <bool> show-settings-modal: false;
+    in property <string> settings-feedback;
+
+    // Per-note unlock prompt
+    in-out property <bool> show-note-unlock-modal: false;
+    in property <string> unlock-error;
+
+    // Sync Modal state
+    in-out property <bool> show-sync-modal: false;
+    in property <string> local-node-id;
+    in property <string> local-ticket;
+    in property <image> qr-image;
+    in property <[PeerData]> paired-peers;
+    in property <[DiscoveredPeerData]> lan-peers;
+    in property <string> sync-status;
+    in property <string> sync-badge;
+
+    // Callbacks — Notes & Editor
+    callback search-changed(string);
+    callback filter-by-tag(string);
+    callback new-markdown-note();
+    callback new-checklist-note();
+    callback new-canvas-note();
+    callback open-daily-note();
+    callback select-note(string);
+    callback delete-note(string);
+    callback undo-delete-note();
+    callback title-edited(string);
+    callback tags-edited(string);
+    callback body-edited(string);
+    callback markdown-insert(string, int, int);
+    callback body-copied();
+    callback set-view-mode(int);
+    callback toggle-pin-note();
+    callback toggle-preview-task(int);
+    callback open-wikilink(string);
+    callback save-now();
+    callback switch-mode(int);
+    callback open-quick-switcher();
+    callback open-command-palette();
+    callback palette-query-changed(string);
+    callback palette-execute(string);
+    callback toggle-checklist-item(string);
+    callback add-checklist-item(string);
+    callback remove-checklist-item(string);
+    callback clear-completed-checklist();
+    callback attach-file();
+    callback remove-attachment(string);
+
+    // Callbacks — Canvas
+    callback canvas-select-tool(int);
+    callback canvas-select-color(int);
+    callback canvas-select-width(float);
+    callback canvas-toggle-bg();
+    callback canvas-undo();
+    callback canvas-redo();
+    callback canvas-zoom-in();
+    callback canvas-zoom-out();
+    callback canvas-reset-view();
+    callback canvas-clear-layer();
+    callback canvas-add-layer();
+    callback canvas-remove-layer(int);
+    callback canvas-select-layer(int);
+    callback canvas-toggle-layer-visibility(int);
+    callback canvas-pointer-down(float, float, bool, float, float);
+    callback canvas-pointer-move(float, float, float, float);
+    callback canvas-pointer-up(float, float);
+    callback canvas-scroll(float, float, float, float, float);
+    callback canvas-resized(float, float);
+
+    // Callbacks — Security, Appearance & Vault
+    callback unlock-vault(string);
+    callback lock-app-now();
+    callback set-dark-theme(bool);
+    callback set-default-canvas-light(bool);
+    callback apply-storage-mode(bool, string);
+    callback toggle-app-lock(bool, string);
+    callback set-note-lock(bool, string);
+    callback unlock-locked-note(string);
+    callback cancel-note-unlock();
+
+    // Callbacks — P2P Sync
+    callback open-sync-modal();
+    callback refresh-sync-info();
+    callback pair-ticket(string);
+    callback sync-peer(string);
+    callback remove-peer(string);
+    callback ticket-copied();
+
+    public function focus-editor-selection(anchor: int, cursor: int) {
+        editor-view.set-editor-selection(anchor, cursor);
+    }
+
+    public function focus-palette-input() {
+        palette-modal.focus-query();
+    }
+
+    // Global Keyboard Shortcuts Scope (Ctrl+O, Ctrl+P, Ctrl+S, Ctrl+N, Ctrl+K, Ctrl+Z, Ctrl+Shift+Z)
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            if (root.show-palette-modal && ev.text == Key.Escape) {
+                root.show-palette-modal = false;
+                return accept;
+            }
+            if (!root.vault-locked && ev.modifiers.control) {
+                if (ev.text == "d" || ev.text == "D") {
+                    root.open-daily-note();
+                    return accept;
+                }
+                if (ev.text == "o" || ev.text == "O") {
+                    root.open-quick-switcher();
+                    return accept;
+                }
+                if (ev.text == "p" || ev.text == "P") {
+                    root.open-command-palette();
+                    return accept;
+                }
+                if (ev.text == "s" || ev.text == "S") {
+                    root.save-now();
+                    return accept;
+                }
+                if (ev.text == "n" || ev.text == "N") {
+                    root.new-markdown-note();
+                    return accept;
+                }
+                if (ev.text == "k" || ev.text == "K") {
+                    if (root.is-narrow) {
+                        root.mobile-sidebar-open = true;
+                    } else {
+                        desktop-sidebar.focus-search();
+                    }
+                    return accept;
+                }
+                if ((ev.text == "z" || ev.text == "Z") && root.active-mode == 1) {
+                    if (ev.modifiers.shift) {
+                        root.canvas-redo();
+                    } else {
+                        root.canvas-undo();
+                    }
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+
+            // Desktop Sidebar
+            desktop-sidebar := Sidebar {
+                visible: !root.is-narrow;
+                width: root.is-narrow ? 0px : 316px;
+                notes: root.notes;
+                selected-note-id: root.selected-note-id;
+                search-query <=> root.search-query;
+                vault-encrypted: root.vault-encrypted;
+                app-lock-enabled: root.app-lock-enabled;
+                sync-badge: root.sync-badge;
+                narrow-mode: false;
+
+                search-changed(q) => { root.search-changed(q); }
+                filter-by-tag(t) => { root.filter-by-tag(t); }
+                new-markdown-note => { root.new-markdown-note(); }
+                new-checklist-note => { root.new-checklist-note(); }
+                new-canvas-note => { root.new-canvas-note(); }
+                select-note(id) => { root.select-note(id); }
+                delete-note(id) => { root.delete-note(id); }
+                open-sync-modal => { root.open-sync-modal(); }
+                open-settings-modal => { root.show-settings-modal = true; }
+                lock-app-now => { root.lock-app-now(); }
+            }
+
+            if (!root.is-narrow) : Rectangle {
+                width: 1px;
+                background: Theme.border-subtle;
+            }
+
+            // Main Workspace Area
+            VerticalLayout {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                min-width: 0;
+                min-height: 0;
+
+                // Mobile top bar for Android / narrow screens
+                if (root.is-narrow) : Rectangle {
+                    vertical-stretch: 0;
+                    height: 48px;
+                    background: Theme.sidebar-bg;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: space-between;
+                        ActionButton {
+                            label: "☰ Notatki";
+                            compact: true;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.mobile-sidebar-open = true; }
+                        }
+                        Text {
+                            text: "ShardNote";
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ActionButton {
+                                label: "Sync";
+                                compact: true;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.open-sync-modal(); }
+                            }
+                            ActionButton {
+                                label: "⚙ Ustawienia";
+                                compact: true;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.show-settings-modal = true; }
+                            }
+                        }
+                    }
+                }
+
+                if (!root.has-active-note) : Rectangle {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    background: Theme.bg;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        Text {
+                            text: "ShardNote";
+                            color: Theme.text-primary;
+                            font-size: 28px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Prywatny notatnik local-first · Rust + Slint · XChaCha20-Poly1305 · iroh P2P";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            ActionButton {
+                                label: "+ Nowa notatka Markdown";
+                                primary: true;
+                                clicked => { root.new-markdown-note(); }
+                            }
+                            ActionButton {
+                                label: "+ Nowy szkic wektorowy";
+                                clicked => { root.new-canvas-note(); }
+                            }
+                        }
+                    }
+                }
+
+                editor-view := EditorView {
+                    visible: root.has-active-note && root.active-mode == 0;
+                    vertical-stretch: root.has-active-note && root.active-mode == 0 ? 1 : 0;
+                    min-height: 0px;
+                    max-height: root.has-active-note && root.active-mode == 0 ? 100000px : 0px;
+                    clip: true;
+                    horizontal-stretch: 1;
+                    narrow-mode: root.is-narrow;
+                    note-title <=> root.note-title;
+                    note-tags <=> root.note-tags;
+                    note-body <=> root.note-body;
+                    note-is-locked: root.note-is-locked;
+                    note-is-pinned: root.note-is-pinned;
+                    view-mode <=> root.view-mode;
+                    preview-blocks: root.preview-blocks;
+                    preview-task-done: root.preview-task-done;
+                    preview-task-total: root.preview-task-total;
+                    outline: root.note-outline;
+                    backlinks: root.note-backlinks;
+                    checklist: root.checklist;
+                    attachments: root.attachments;
+                    status-text: root.editor-status;
+
+                    title-edited(v) => { root.title-edited(v); }
+                    tags-edited(v) => { root.tags-edited(v); }
+                    body-edited(v) => { root.body-edited(v); }
+                    markdown-insert(k, a, c) => { root.markdown-insert(k, a, c); }
+                    body-copied => { root.body-copied(); }
+                    set-view-mode(m) => { root.set-view-mode(m); }
+                    toggle-pin-note => { root.toggle-pin-note(); }
+                    toggle-preview-task(idx) => { root.toggle-preview-task(idx); }
+                    open-wikilink(t) => { root.open-wikilink(t); }
+                    select-backlink(id) => { root.select-note(id); }
+                    save-now => { root.save-now(); }
+                    toggle-checklist-item(id) => { root.toggle-checklist-item(id); }
+                    add-checklist-item(t) => { root.add-checklist-item(t); }
+                    remove-checklist-item(id) => { root.remove-checklist-item(id); }
+                    clear-completed-checklist => { root.clear-completed-checklist(); }
+                    attach-file => { root.attach-file(); }
+                    remove-attachment(id) => { root.remove-attachment(id); }
+                    open-note-lock-modal => { root.show-settings-modal = true; }
+                    switch-to-canvas => { root.switch-mode(1); }
+                }
+
+                if (root.has-active-note && root.active-mode == 1) : CanvasView {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    note-title <=> root.note-title;
+                    canvas-image: root.canvas-image;
+                    active-tool: root.canvas-tool;
+                    active-color-idx: root.canvas-color-idx;
+                    stroke-width: root.canvas-stroke-width;
+                    zoom-label: root.canvas-zoom-label;
+                    can-undo: root.canvas-can-undo;
+                    can-redo: root.canvas-can-redo;
+                    canvas-light-bg: root.canvas-light-bg;
+                    layers: root.canvas-layers;
+
+                    title-edited(v) => { root.title-edited(v); }
+                    switch-to-markdown => { root.switch-mode(0); }
+                    select-tool(t) => { root.canvas-select-tool(t); }
+                    select-color(c) => { root.canvas-select-color(c); }
+                    select-width(w) => { root.canvas-select-width(w); }
+                    toggle-canvas-bg => { root.canvas-toggle-bg(); }
+                    undo => { root.canvas-undo(); }
+                    redo => { root.canvas-redo(); }
+                    zoom-in => { root.canvas-zoom-in(); }
+                    zoom-out => { root.canvas-zoom-out(); }
+                    reset-view => { root.canvas-reset-view(); }
+                    clear-layer => { root.canvas-clear-layer(); }
+                    add-layer => { root.canvas-add-layer(); }
+                    remove-layer(i) => { root.canvas-remove-layer(i); }
+                    select-layer(i) => { root.canvas-select-layer(i); }
+                    toggle-layer-visibility(i) => { root.canvas-toggle-layer-visibility(i); }
+                    save-now => { root.save-now(); }
+                    canvas-pointer-down(x, y, pan, w, h) => { root.canvas-pointer-down(x, y, pan, w, h); }
+                    canvas-pointer-move(x, y, w, h) => { root.canvas-pointer-move(x, y, w, h); }
+                    canvas-pointer-up(x, y) => { root.canvas-pointer-up(x, y); }
+                    canvas-scroll(dy, x, y, w, h) => { root.canvas-scroll(dy, x, y, w, h); }
+                    canvas-resized(w, h) => { root.canvas-resized(w, h); }
+                }
+            }
+        }
+    }
+
+    // Mobile Sidebar Drawer
+    if (root.is-narrow && root.mobile-sidebar-open) : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+        TouchArea { clicked => { root.mobile-sidebar-open = false; } }
+
+        Sidebar {
+            x: 0;
+            y: 0;
+            width: min(parent.width * 0.85, 320px);
+            height: 100%;
+            notes: root.notes;
+            selected-note-id: root.selected-note-id;
+            search-query <=> root.search-query;
+            vault-encrypted: root.vault-encrypted;
+            app-lock-enabled: root.app-lock-enabled;
+            sync-badge: root.sync-badge;
+            narrow-mode: true;
+
+            search-changed(q) => { root.search-changed(q); }
+            filter-by-tag(t) => { root.filter-by-tag(t); }
+            new-markdown-note => {
+                root.mobile-sidebar-open = false;
+                root.new-markdown-note();
+            }
+            new-checklist-note => {
+                root.mobile-sidebar-open = false;
+                root.new-checklist-note();
+            }
+            new-canvas-note => {
+                root.mobile-sidebar-open = false;
+                root.new-canvas-note();
+            }
+            select-note(id) => {
+                root.mobile-sidebar-open = false;
+                root.select-note(id);
+            }
+            delete-note(id) => { root.delete-note(id); }
+            open-sync-modal => {
+                root.mobile-sidebar-open = false;
+                root.open-sync-modal();
+            }
+            open-settings-modal => {
+                root.mobile-sidebar-open = false;
+                root.show-settings-modal = true;
+            }
+            lock-app-now => {
+                root.mobile-sidebar-open = false;
+                root.lock-app-now();
+            }
+            close-sidebar => { root.mobile-sidebar-open = false; }
+        }
+    }
+
+    // Discreet Undo Delete Toast Banner
+    if (root.undo-delete-visible) : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 16px;
+        width: min(parent.width - 24px, 440px);
+        height: 44px;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.accent;
+        background: Theme.surface;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000088;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 8px;
+
+            Text {
+                text: "Usunięto „" + root.undo-delete-title + "”";
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0;
+                overflow: elide;
+            }
+            ActionButton {
+                label: "Cofnij";
+                primary: true;
+                compact: true;
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.undo-delete-note(); }
+            }
+            ActionButton {
+                label: "×";
+                compact: true;
+                width: 28px;
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                clicked => { root.undo-delete-visible = false; }
+            }
+        }
+    }
+
+    // Settings Modal
+    if (root.show-settings-modal) : SettingsModal {
+        width: 100%;
+        height: 100%;
+        vault-encrypted: root.vault-encrypted;
+        app-lock-enabled: root.app-lock-enabled;
+        note-is-locked: root.note-is-locked;
+        has-active-note: root.has-active-note;
+        dark-theme: root.dark-theme;
+        default-canvas-light: root.default-canvas-light;
+        data-dir: root.data-dir;
+        feedback-message: root.settings-feedback;
+
+        close => { root.show-settings-modal = false; }
+        set-dark-theme(d) => { root.set-dark-theme(d); }
+        set-default-canvas-light(l) => { root.set-default-canvas-light(l); }
+        apply-storage-mode(enc, pwd) => { root.apply-storage-mode(enc, pwd); }
+        toggle-app-lock(en, pwd) => { root.toggle-app-lock(en, pwd); }
+        set-note-lock(lk, pwd) => { root.set-note-lock(lk, pwd); }
+    }
+
+    // P2P Sync Modal
+    if (root.show-sync-modal) : SyncModal {
+        width: 100%;
+        height: 100%;
+        local-node-id: root.local-node-id;
+        local-ticket: root.local-ticket;
+        qr-image: root.qr-image;
+        paired-peers: root.paired-peers;
+        lan-peers: root.lan-peers;
+        sync-status: root.sync-status;
+
+        close => { root.show-sync-modal = false; }
+        pair-ticket(t) => { root.pair-ticket(t); }
+        sync-peer(id) => { root.sync-peer(id); }
+        remove-peer(id) => { root.remove-peer(id); }
+        refresh-sync-info => { root.refresh-sync-info(); }
+        ticket-copied => { root.ticket-copied(); }
+    }
+
+    // Quick Switcher (Ctrl+O) & Command Palette (Ctrl+P)
+    palette-modal := QuickPaletteModal {
+        visible: root.show-palette-modal;
+        width: 100%;
+        height: 100%;
+        mode: root.palette-mode;
+        query <=> root.palette-query;
+        items: root.palette-items;
+        selected-index <=> root.palette-selected-index;
+
+        query-changed(q) => { root.palette-query-changed(q); }
+        execute-item(id) => { root.palette-execute(id); }
+        close => { root.show-palette-modal = false; }
+    }
+
+    // Per-note Unlock Overlay
+    if (root.show-note-unlock-modal) : UnlockOverlay {
+        width: 100%;
+        height: 100%;
+        title: "Notatka zabezpieczona hasłem";
+        subtitle: "Podaj hasło tej notatki, aby ją odszyfrować.";
+        error-message: root.unlock-error;
+        can-cancel: true;
+        submit-password(pwd) => { root.unlock-locked-note(pwd); }
+        cancel => { root.cancel-note-unlock(); }
+    }
+
+    // App / Vault Unlock Overlay
+    if (root.vault-locked) : UnlockOverlay {
+        width: 100%;
+        height: 100%;
+        title: "ShardNote jest zablokowany";
+        subtitle: "Wprowadź hasło główne (Argon2id + XChaCha20-Poly1305), aby odblokować lokalny Vault.";
+        error-message: root.unlock-error;
+        can-cancel: false;
+        submit-password(pwd) => { root.unlock-vault(pwd); }
+    }
+}

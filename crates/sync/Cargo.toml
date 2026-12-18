@@ -1,0 +1,19 @@
+[package]
+name = "shardnote-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shardnote-core = { path = "../core" }
+serde.workspace = true
+bincode.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+blake3.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+iroh = "0.32"
+mdns-sd = "0.11"

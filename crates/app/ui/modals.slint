@@ -1,0 +1,947 @@
+import { Theme } from "theme.slint";
+import { PeerData, DiscoveredPeerData, PaletteItemData } from "types.slint";
+import { ActionButton, DarkTextField, Badge } from "components.slint";
+
+export component QuickPaletteModal inherits Rectangle {
+    in property <int> mode: 0; // 0=Quick Switcher (Ctrl+O), 1=Command Palette (Ctrl+P)
+    in-out property <string> query;
+    in property <[PaletteItemData]> items;
+    in-out property <int> selected-index: 0;
+
+    callback query-changed(string);
+    callback execute-item(string);
+    callback close();
+
+    public function focus-query() {
+        palette-input.focus-input();
+    }
+
+    background: #000000A8;
+    TouchArea { clicked => { root.close(); } }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (ev.text == Key.DownArrow) {
+                if (root.items.length > 0) {
+                    root.selected-index = mod(root.selected-index + 1, root.items.length);
+                }
+                return accept;
+            }
+            if (ev.text == Key.UpArrow) {
+                if (root.items.length > 0) {
+                    root.selected-index = mod(root.selected-index + root.items.length - 1, root.items.length);
+                }
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: min(88px, parent.height * 0.1);
+            width: min(parent.width - 32px, 560px);
+            height: min(parent.height - 120px, 420px);
+            border-radius: Theme.radius-lg;
+            border-width: 1px;
+            border-color: Theme.accent;
+            background: Theme.surface;
+            clip: true;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: space-between;
+                    Text {
+                        text: root.mode == 0 ? "QUICK SWITCHER (Ctrl+O)" : "PALETA KOMEND (Ctrl+P)";
+                        color: Theme.accent-hover;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "↑↓ wybór · Enter zatwierdź · Esc zamknij";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                palette-input := DarkTextField {
+                    text <=> root.query;
+                    placeholder: root.mode == 0 ? "Wpisz tytuł notatki lub #tag..." : "Wpisz nazwę komendy...";
+                    edited(q) => {
+                        root.selected-index = 0;
+                        root.query-changed(q);
+                    }
+                    accepted(_) => {
+                        if (root.items.length > 0) {
+                            root.execute-item(root.items[clamp(root.selected-index, 0, root.items.length - 1)].id);
+                        }
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, pal-list.preferred-height + 6px);
+
+                    pal-list := VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: 4px;
+
+                        if (root.items.length == 0) : Text {
+                            text: "Brak pasujących wyników.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                        }
+
+                        for item[idx] in root.items : Rectangle {
+                            property <bool> is-active: idx == root.selected-index;
+                            vertical-stretch: 0;
+                            height: 44px;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: is-active ? Theme.accent : (row-ta.has-hover ? Theme.border : Colors.transparent);
+                            background: is-active ? Theme.surface-active : (row-ta.has-hover ? Theme.surface-hover : Theme.bg);
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 8px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                    alignment: center;
+                                    Text {
+                                        text: item.title;
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    if (item.subtitle != "") : Text {
+                                        text: item.subtitle;
+                                        color: Theme.text-muted;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if (item.badge != "") : Badge {
+                                    label: item.badge;
+                                    bg-color: Theme.surface;
+                                    fg-color: Theme.accent-hover;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+
+                            row-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.execute-item(item.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component UnlockOverlay inherits Rectangle {
+    in property <string> title: "Odblokuj ShardNote";
+    in property <string> subtitle: "Wprowadź hasło, aby odszyfrować lokalne dane.";
+    in property <string> error-message;
+    in property <bool> can-cancel: false;
+
+    property <string> password-input: "";
+
+    callback submit-password(string);
+    callback cancel();
+
+    background: #0B0D12EE;
+
+    TouchArea {}
+
+    Rectangle {
+        width: min(parent.width - 32px, 420px);
+        height: 250px;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: 18px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.subtitle;
+                color: Theme.text-secondary;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            DarkTextField {
+                text <=> root.password-input;
+                placeholder: "Hasło (Argon2id + XChaCha20-Poly1305)...";
+                password: true;
+                accepted(pwd) => {
+                    root.submit-password(pwd);
+                    root.password-input = "";
+                }
+            }
+
+            if (root.error-message != "") : Text {
+                text: root.error-message;
+                color: Theme.danger;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if (root.can-cancel) : ActionButton {
+                    label: "Anuluj";
+                    clicked => {
+                        root.password-input = "";
+                        root.cancel();
+                    }
+                }
+                ActionButton {
+                    label: "Odblokuj";
+                    primary: true;
+                    clicked => {
+                        root.submit-password(root.password-input);
+                        root.password-input = "";
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SettingsModal inherits Rectangle {
+    in property <bool> vault-encrypted;
+    in property <bool> app-lock-enabled;
+    in property <bool> note-is-locked;
+    in property <bool> has-active-note;
+    in property <bool> dark-theme: true;
+    in property <bool> default-canvas-light: false;
+    in property <string> data-dir;
+    in property <string> feedback-message;
+
+    property <string> vault-password: "";
+    property <string> note-password: "";
+
+    callback close();
+    callback set-dark-theme(bool);
+    callback set-default-canvas-light(bool);
+    callback apply-storage-mode(bool, string); // (encrypted_vault, password)
+    callback toggle-app-lock(bool, string);    // (enable, password)
+    callback set-note-lock(bool, string);      // (lock, password)
+
+    background: #000000A8;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(parent.width - 32px, 580px);
+        height: min(parent.height - 32px, 640px);
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: space-between;
+                Text {
+                    text: "Ustawienia, wygląd i bezpieczeństwo";
+                    color: Theme.text-primary;
+                    font-size: 17px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                ActionButton {
+                    label: "Zamknij";
+                    compact: true;
+                    clicked => { root.close(); }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, settings-body.preferred-height + 8px);
+
+                settings-body := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    spacing: 12px;
+
+                    // Appearance & Default Canvas Background
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Wygląd i płótno";
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 600;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Motyw aplikacji:";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    label: "Ciemny";
+                                    compact: true;
+                                    active: root.dark-theme;
+                                    clicked => { root.set-dark-theme(true); }
+                                }
+                                ActionButton {
+                                    label: "Jasny";
+                                    compact: true;
+                                    active: !root.dark-theme;
+                                    clicked => { root.set-dark-theme(false); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "Domyślne tło płótna:";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                ActionButton {
+                                    label: "Ciemne (#12141C)";
+                                    compact: true;
+                                    active: !root.default-canvas-light;
+                                    clicked => { root.set-default-canvas-light(false); }
+                                }
+                                ActionButton {
+                                    label: "Jasne (#F8FAFC)";
+                                    compact: true;
+                                    active: root.default-canvas-light;
+                                    clicked => { root.set-default-canvas-light(true); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Vault Path
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+                            Text {
+                                text: "Ścieżka lokalnego Vaulta";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            DarkTextField {
+                                text: root.data-dir;
+                                read-only: true;
+                                height: 32px;
+                            }
+                            Text {
+                                text: "Możesz nadpisać katalog zmienną środowiskową SHARDNOTE_DATA_DIR.";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Local Encryption Mode
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Szyfrowanie lokalne i blokada";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                Badge {
+                                    label: root.vault-encrypted ? "VAULT ZASZYFROWANY" : "ZWYKŁE PLIKI .MD";
+                                    bg-color: root.vault-encrypted ? Theme.success-bg : Theme.surface-active;
+                                    fg-color: root.vault-encrypted ? Theme.success : Theme.text-secondary;
+                                }
+                            }
+
+                            Text {
+                                text: "Wybierz jawne pliki Markdown (.md) z indeksem FTS5 albo zaszyfrowany Vault (XChaCha20-Poly1305 + Argon2id, indeks wyłącznie w RAM).";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+
+                            DarkTextField {
+                                text <=> root.vault-password;
+                                placeholder: "Hasło główne Vaulta / blokady aplikacji...";
+                                password: true;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ActionButton {
+                                    label: "Zwykłe pliki (.md)";
+                                    active: !root.vault-encrypted;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        root.apply-storage-mode(false, root.vault-password);
+                                        root.vault-password = "";
+                                    }
+                                }
+                                ActionButton {
+                                    label: "Szyfrowany Vault";
+                                    primary: !root.vault-encrypted;
+                                    active: root.vault-encrypted;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        root.apply-storage-mode(true, root.vault-password);
+                                        root.vault-password = "";
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ActionButton {
+                                    label: root.app-lock-enabled ? "Wyłącz blokadę aplikacji" : "Włącz blokadę całej aplikacji";
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        root.toggle-app-lock(!root.app-lock-enabled, root.vault-password);
+                                        root.vault-password = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Per-Note Password Lock
+                    if (root.has-active-note) : Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: "Blokada hasłem bieżącej notatki";
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                }
+                                Badge {
+                                    label: root.note-is-locked ? "ZABLOKOWANA" : "OTWARTA";
+                                    bg-color: root.note-is-locked ? Theme.warning-bg : Theme.surface-active;
+                                    fg-color: root.note-is-locked ? Theme.warning : Theme.text-secondary;
+                                }
+                            }
+
+                            DarkTextField {
+                                text <=> root.note-password;
+                                placeholder: root.note-is-locked ? "Obecne hasło notatki (aby zdjąć blokadę)..." : "Ustaw hasło dla tej notatki...";
+                                password: true;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ActionButton {
+                                    label: root.note-is-locked ? "Zdejmij hasło z notatki" : "Zaszyfruj notatkę hasłem";
+                                    primary: !root.note-is-locked;
+                                    danger: root.note-is-locked;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        root.set-note-lock(!root.note-is-locked, root.note-password);
+                                        root.note-password = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Keyboard Shortcuts Summary
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 6px;
+
+                            Text {
+                                text: "Skróty klawiszowe";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            for item in [
+                                { key: "Ctrl + D", desc: "Notatka dzienna (Daily Note YYYY-MM-DD)" },
+                                { key: "Ctrl + O", desc: "Quick Switcher — skok do notatki / #tagu" },
+                                { key: "Ctrl + P", desc: "Paleta komend" },
+                                { key: "Ctrl + S", desc: "Zapisz bieżącą notatkę / szkic" },
+                                { key: "Ctrl + N", desc: "Utwórz nową notatkę Markdown" },
+                                { key: "Ctrl + K", desc: "Fokus na wyszukiwarkę FTS5" },
+                                { key: "Ctrl + Z", desc: "Cofnij ostatni krok na płótnie" },
+                                { key: "Ctrl + Shift + Z", desc: "Ponów cofnięty krok na płótnie" },
+                            ] : HorizontalLayout {
+                                spacing: 8px;
+                                Badge {
+                                    label: item.key;
+                                    bg-color: Theme.surface-active;
+                                    fg-color: Theme.accent-hover;
+                                }
+                                Text {
+                                    text: item.desc;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+
+                    if (root.feedback-message != "") : Text {
+                        text: root.feedback-message;
+                        color: Theme.accent-hover;
+                        font-size: 12px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SyncModal inherits Rectangle {
+    in property <string> local-node-id;
+    in property <string> local-ticket;
+    in property <image> qr-image;
+    in property <[PeerData]> paired-peers;
+    in property <[DiscoveredPeerData]> lan-peers;
+    in property <string> sync-status;
+
+    property <string> remote-ticket-input: "";
+
+    callback close();
+    callback pair-ticket(string);
+    callback sync-peer(string);
+    callback remove-peer(string);
+    callback refresh-sync-info();
+    callback ticket-copied();
+
+    background: #000000A8;
+    TouchArea { clicked => { root.close(); } }
+
+    Rectangle {
+        width: min(parent.width - 24px, 640px);
+        height: min(parent.height - 24px, 600px);
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.surface;
+        clip: true;
+
+        TouchArea {}
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: space-between;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    Text {
+                        text: "Synchronizacja P2P (iroh QUIC / TLS 1.3)";
+                        color: Theme.text-primary;
+                        font-size: 17px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Bez kont, bez serwerów i bez chmury — bezpośrednie parowanie urządzeń.";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ActionButton {
+                        label: "Odśwież";
+                        compact: true;
+                        clicked => { root.refresh-sync-info(); }
+                    }
+                    ActionButton {
+                        label: "Zamknij";
+                        compact: true;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, sync-body.preferred-height + 8px);
+
+                sync-body := VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    alignment: start;
+                    spacing: 14px;
+
+                    // Local Node & QR Ticket Card
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+                        clip: true;
+
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 14px;
+
+                            Rectangle {
+                                width: root.width < 480px ? 92px : 128px;
+                                height: root.width < 480px ? 92px : 128px;
+                                horizontal-stretch: 0;
+                                border-radius: Theme.radius-sm;
+                                background: #FFFFFF;
+                                clip: true;
+                                Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: root.qr-image;
+                                    image-fit: contain;
+                                }
+                            }
+
+                            VerticalLayout {
+                                min-width: 0;
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "Twój token parowania (QR / schowek)";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "NodeId: " + root.local-node-id;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+
+                                Rectangle {
+                                    height: 36px;
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    background: Theme.surface;
+                                    clip: true;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Rectangle {
+                                            min-width: 0;
+                                            horizontal-stretch: 1;
+                                            clip: true;
+                                            ticket-box := TextInput {
+                                                x: 0;
+                                                y: 0;
+                                                width: parent.width;
+                                                height: parent.height;
+                                                text: root.local-ticket;
+                                                read-only: true;
+                                                color: Theme.accent-hover;
+                                                font-size: 11px;
+                                                vertical-alignment: center;
+                                                single-line: true;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    height: 32px;
+                                    clip: true;
+                                    ActionButton {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        label: "Kopiuj token";
+                                        compact: true;
+                                        primary: true;
+                                        clicked => {
+                                            ticket-box.select-all();
+                                            ticket-box.copy();
+                                            root.ticket-copied();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Pair Remote Ticket
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.bg;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text {
+                                text: "Sparuj nowe urządzenie";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                DarkTextField {
+                                    horizontal-stretch: 1;
+                                    text <=> root.remote-ticket-input;
+                                    placeholder: "Wklej token shardnote://v1/... z drugiego urządzenia";
+                                    accepted(v) => {
+                                        if (v != "") {
+                                            root.pair-ticket(v);
+                                            root.remote-ticket-input = "";
+                                        }
+                                    }
+                                }
+                                ActionButton {
+                                    label: "Paruj i Sync";
+                                    primary: true;
+                                    clicked => {
+                                        if (root.remote-ticket-input != "") {
+                                            root.pair-ticket(root.remote-ticket-input);
+                                            root.remote-ticket-input = "";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Paired Devices
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "SPAROWANE URZĄDZENIA (" + root.paired-peers.length + ")";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        if (root.paired-peers.length == 0) : Text {
+                            text: "Brak sparowanych urządzeń. Wklej token powyżej.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                        }
+                        for peer in root.paired-peers : Rectangle {
+                            height: 54px;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: Theme.bg;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: peer.device-name;
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: peer.addrs + " · " + peer.last-synced;
+                                        color: Theme.text-muted;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+                                ActionButton {
+                                    label: "Sync";
+                                    compact: true;
+                                    primary: true;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.sync-peer(peer.node-id); }
+                                }
+                                ActionButton {
+                                    label: "Usuń";
+                                    compact: true;
+                                    danger: true;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.remove-peer(peer.node-id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // LAN Discovered Peers (mDNS)
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "WYKRYTE W SIECI LOKALNEJ (mDNS: " + root.lan-peers.length + ")";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        if (root.lan-peers.length == 0) : Text {
+                            text: "Nasłuchiwanie _shardnote._udp.local...";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                        }
+                        for dp in root.lan-peers : Rectangle {
+                            height: 44px;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            background: Theme.bg;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    min-width: 0;
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: dp.device-name + " (" + dp.addrs + ")";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: dp.node-id;
+                                        color: Theme.text-muted;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+                                Badge {
+                                    label: "LAN";
+                                    bg-color: Theme.success-bg;
+                                    fg-color: Theme.success;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                        }
+                    }
+
+                    if (root.sync-status != "") : Text {
+                        text: root.sync-status;
+                        color: Theme.accent-hover;
+                        font-size: 12px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

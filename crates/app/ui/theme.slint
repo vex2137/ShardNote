@@ -1,0 +1,30 @@
+export global Theme {
+    in-out property <bool> dark-mode: true;
+
+    out property <color> bg: dark-mode ? #0B0D12 : #F8FAFC;
+    out property <color> sidebar-bg: dark-mode ? #10131B : #F1F5F9;
+    out property <color> surface: dark-mode ? #161B26 : #FFFFFF;
+    out property <color> surface-hover: dark-mode ? #1E2534 : #E2E8F0;
+    out property <color> surface-active: dark-mode ? #252E42 : #E0E7FF;
+    out property <color> border: dark-mode ? #262E40 : #CBD5E1;
+    out property <color> border-subtle: dark-mode ? #1D2433 : #E2E8F0;
+
+    out property <color> accent: #6366F1;
+    out property <color> accent-hover: #818CF8;
+    out property <color> accent-muted: dark-mode ? #6366F128 : #6366F11C;
+
+    out property <color> text-primary: dark-mode ? #F1F5F9 : #0F172A;
+    out property <color> text-secondary: dark-mode ? #94A3B8 : #475569;
+    out property <color> text-muted: dark-mode ? #64748B : #64748B;
+
+    out property <color> success: #22C55E;
+    out property <color> success-bg: #22C55E22;
+    out property <color> warning: #F59E0B;
+    out property <color> warning-bg: #F59E0B22;
+    out property <color> danger: #EF4444;
+    out property <color> danger-bg: #EF444424;
+
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-lg: 14px;
+}

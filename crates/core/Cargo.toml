@@ -1,0 +1,25 @@
+[package]
+name = "shardnote-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+bincode.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+rand.workspace = true
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+tiny-skia = "0.11"
+directories = "5.0"
+
+[dev-dependencies]
+tempfile = "3.14"

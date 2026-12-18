@@ -1,0 +1,148 @@
+name: Build ShardNote
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-unknown-linux-gnu --bin shardnote
+
+      - name: Package tar.gz
+        run: |
+          mkdir -p dist/shardnote-linux-x86_64
+          cp target/x86_64-unknown-linux-gnu/release/shardnote dist/shardnote-linux-x86_64/
+          cp crates/app/assets/icon.png dist/shardnote-linux-x86_64/
+          cp crates/app/assets/shardnote.desktop dist/shardnote-linux-x86_64/
+          cp README.md dist/shardnote-linux-x86_64/
+          tar -C dist -czf shardnote-x86_64-unknown-linux-gnu.tar.gz shardnote-linux-x86_64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shardnote-linux-x86_64
+          path: shardnote-x86_64-unknown-linux-gnu.tar.gz
+
+  build-windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin shardnote
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/shardnote-windows-x86_64
+          Copy-Item target/x86_64-pc-windows-msvc/release/shardnote.exe dist/shardnote-windows-x86_64/
+          Copy-Item README.md dist/shardnote-windows-x86_64/
+          Compress-Archive -Path dist/shardnote-windows-x86_64/* -DestinationPath shardnote-x86_64-pc-windows-msvc.zip
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shardnote-windows-x86_64
+          path: shardnote-x86_64-pc-windows-msvc.zip
+
+  build-android:
+    name: Android (arm64-v8a APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK and build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.1.12297006"
+          echo "ANDROID_SDK_ROOT=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.1.12297006" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${ANDROID_HOME}/ndk/27.1.12297006" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain & cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build native Android library (arm64-v8a)
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            --platform 26 \
+            -o android/app/src/main/jniLibs \
+            build --release --package shardnote-app --lib
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build Android APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Stage named APK artifact
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/ShardNote-android-arm64-v8a.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShardNote-android-arm64-v8a
+          path: dist/ShardNote-android-arm64-v8a.apk

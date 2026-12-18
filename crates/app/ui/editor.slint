@@ -1,0 +1,1068 @@
+import { Theme } from "theme.slint";
+import {
+    ChecklistItemData,
+    AttachmentData,
+    PreviewBlockData,
+    OutlineItemData,
+    BacklinkData,
+} from "types.slint";
+import { ActionButton, DarkTextField, Badge } from "components.slint";
+
+component MdToolbarButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> bold: false;
+    in property <bool> italic: false;
+    in property <length> min-w: 28px;
+    callback clicked();
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: 28px;
+    min-width: root.min-w;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent : Theme.border;
+    background: ta.pressed ? Theme.surface-active
+        : ta.has-hover ? Theme.surface-hover
+        : Colors.transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: ta.has-hover ? Theme.accent-hover : Theme.text-primary;
+            font-size: 12px;
+            font-weight: root.bold ? 800 : 600;
+            font-italic: root.italic;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component EditorView inherits Rectangle {
+    in property <bool> narrow-mode: false;
+    in-out property <string> note-title;
+    in-out property <string> note-tags;
+    in-out property <string> note-body;
+    in property <bool> note-is-locked;
+    in property <bool> note-is-pinned;
+    in-out property <int> view-mode: 0; // 0=Edycja, 1=Split, 2=Podgląd
+    in property <[PreviewBlockData]> preview-blocks;
+    in property <int> preview-task-done: 0;
+    in property <int> preview-task-total: 0;
+    in property <[OutlineItemData]> outline;
+    in property <[BacklinkData]> backlinks;
+    in property <[ChecklistItemData]> checklist;
+    in property <[AttachmentData]> attachments;
+    in property <string> status-text;
+
+    property <string> new-checklist-text: "";
+    property <bool> show-checklist-panel: false;
+    property <bool> show-backlinks: true;
+    property <bool> show-editor-pane: root.view-mode == 0 || (root.view-mode == 1 && !root.narrow-mode);
+    property <bool> show-preview-pane: root.view-mode == 2 || (root.view-mode == 1 && !root.narrow-mode);
+
+    callback title-edited(string);
+    callback tags-edited(string);
+    callback body-edited(string);
+    callback markdown-insert(string, int, int);
+    callback body-copied();
+    callback set-view-mode(int);
+    callback toggle-pin-note();
+    callback toggle-preview-task(int);
+    callback open-wikilink(string);
+    callback select-backlink(string);
+    callback save-now();
+    callback toggle-checklist-item(string);
+    callback add-checklist-item(string);
+    callback remove-checklist-item(string);
+    callback clear-completed-checklist();
+    callback attach-file();
+    callback remove-attachment(string);
+    callback open-note-lock-modal();
+    callback switch-to-canvas();
+
+    public function set-editor-selection(anchor: int, cursor: int) {
+        body-input.focus();
+        body-input.set-selection-offsets(anchor, cursor);
+    }
+
+    background: Theme.bg;
+
+    // Hidden helper for copying full note Markdown without losing cursor selection
+    copy-helper := TextInput {
+        x: -100px;
+        y: -100px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        read-only: true;
+        single-line: false;
+        text: root.note-body;
+    }
+
+    VerticalLayout {
+        padding: root.narrow-mode ? 10px : 16px;
+        spacing: 10px;
+
+        // Title Row (and inline actions on wide desktop)
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0;
+                height: 38px;
+                border-radius: Theme.radius-sm;
+                background: Colors.transparent;
+
+                if (root.note-title == "") : Text {
+                    text: "Tytuł notatki...";
+                    color: Theme.text-muted;
+                    font-size: root.narrow-mode ? 18px : 20px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                TextInput {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.note-title;
+                    color: Theme.text-primary;
+                    font-size: root.narrow-mode ? 18px : 20px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    single-line: true;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: #FFFFFF;
+                    edited => { root.title-edited(self.text); }
+                }
+            }
+
+            if (!root.narrow-mode) : HorizontalLayout {
+                horizontal-stretch: 0;
+                spacing: 6px;
+
+                // Segmented Edit | Split | Preview Switch
+                Rectangle {
+                    horizontal-stretch: 0;
+                    height: 32px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding: 2px;
+                        spacing: 2px;
+                        ActionButton {
+                            label: "Edycja";
+                            compact: true;
+                            height: 26px;
+                            active: root.view-mode == 0;
+                            clicked => { root.set-view-mode(0); }
+                        }
+                        ActionButton {
+                            label: "Split";
+                            compact: true;
+                            height: 26px;
+                            active: root.view-mode == 1;
+                            clicked => { root.set-view-mode(1); }
+                        }
+                        ActionButton {
+                            label: "Podgląd";
+                            compact: true;
+                            height: 26px;
+                            active: root.view-mode == 2;
+                            clicked => { root.set-view-mode(2); }
+                        }
+                    }
+                }
+
+                ActionButton {
+                    label: root.note-is-pinned ? "★ Przypięta" : "☆ Przypnij";
+                    compact: true;
+                    active: root.note-is-pinned;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.toggle-pin-note(); }
+                }
+                ActionButton {
+                    label: "Płótno";
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.switch-to-canvas(); }
+                }
+                ActionButton {
+                    label: root.note-is-locked ? "Zablokowana" : "Hasło";
+                    compact: true;
+                    active: root.note-is-locked;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.open-note-lock-modal(); }
+                }
+                ActionButton {
+                    label: "+ Plik";
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.attach-file(); }
+                }
+                ActionButton {
+                    label: "Zapisz";
+                    primary: true;
+                    compact: true;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.save-now(); }
+                }
+            }
+        }
+
+        // Scrollable Actions Strip on Narrow Mobile Screens (Android arm64-v8a)
+        if (root.narrow-mode) : Rectangle {
+            vertical-stretch: 0;
+            height: 36px;
+            background: Colors.transparent;
+            clip: true;
+
+            Flickable {
+                content-height: self.height;
+                content-width: max(self.width, mob-act.preferred-width);
+
+                mob-act := HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: max(parent.width, self.preferred-width);
+                    height: parent.height;
+                    spacing: 6px;
+                    alignment: start;
+
+                    ActionButton {
+                        label: "Edycja";
+                        compact: true;
+                        active: root.view-mode != 2;
+                        clicked => { root.set-view-mode(0); }
+                    }
+                    ActionButton {
+                        label: "Podgląd";
+                        compact: true;
+                        active: root.view-mode == 2;
+                        clicked => { root.set-view-mode(2); }
+                    }
+                    ActionButton {
+                        label: root.note-is-pinned ? "★ Pin" : "☆ Pin";
+                        compact: true;
+                        active: root.note-is-pinned;
+                        clicked => { root.toggle-pin-note(); }
+                    }
+                    ActionButton {
+                        label: "Płótno";
+                        compact: true;
+                        clicked => { root.switch-to-canvas(); }
+                    }
+                    ActionButton {
+                        label: root.note-is-locked ? "Lock" : "Hasło";
+                        compact: true;
+                        active: root.note-is-locked;
+                        clicked => { root.open-note-lock-modal(); }
+                    }
+                    ActionButton {
+                        label: "Zapisz";
+                        primary: true;
+                        compact: true;
+                        clicked => { root.save-now(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // Tags + Status Subbar
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+
+            Text {
+                text: "Tagi:";
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            DarkTextField {
+                horizontal-stretch: 1;
+                height: 30px;
+                text <=> root.note-tags;
+                placeholder: "rust, daily, prywatne";
+                edited(v) => { root.tags-edited(v); }
+            }
+            ActionButton {
+                label: root.show-checklist-panel ? "Ukryj listę" : "Checklista (" + root.checklist.length + ")";
+                compact: true;
+                active: root.show-checklist-panel;
+                clicked => { root.show-checklist-panel = !root.show-checklist-panel; }
+            }
+            if (!root.narrow-mode && root.status-text != "") : Text {
+                text: root.status-text;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+
+        // Attachments Strip
+        if (root.attachments.length > 0) : Rectangle {
+            vertical-stretch: 0;
+            height: 44px;
+            border-radius: Theme.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            background: Theme.surface;
+
+            Flickable {
+                content-height: self.height;
+                content-width: max(self.width, att-row.preferred-width + 16px);
+
+                att-row := HorizontalLayout {
+                    padding: 6px;
+                    spacing: 8px;
+                    height: 100%;
+
+                    Text {
+                        text: "Załączniki:";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    for att in root.attachments : Rectangle {
+                        border-radius: 6px;
+                        background: Theme.surface-active;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            Text {
+                                text: att.filename + " (" + att.size-label + ")";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 18px;
+                                height: 18px;
+                                border-radius: 4px;
+                                background: rm-att-ta.has-hover ? Theme.danger-bg : Colors.transparent;
+                                Text {
+                                    text: "×";
+                                    color: rm-att-ta.has-hover ? Theme.danger : Theme.text-muted;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                rm-att-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.remove-attachment(att.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Workspace Card: Edit | Split (50/50) | Native Preview
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+            clip: true;
+
+            VerticalLayout {
+                padding: root.narrow-mode ? 10px : 14px;
+                spacing: 8px;
+
+                // Mode & Task Progress Header
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.view-mode == 2 ? "PODGLĄD MARKDOWN"
+                                : (root.view-mode == 1 && !root.narrow-mode) ? "SPLIT (EDYCJA | PODGLĄD)"
+                                : "MARKDOWN";
+                            color: Theme.text-muted;
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if (root.preview-task-total > 0) : Badge {
+                            label: "✓ Zadania " + root.preview-task-done + "/" + root.preview-task-total;
+                            bg-color: root.preview-task-done == root.preview-task-total ? Theme.success-bg : Theme.bg;
+                            fg-color: root.preview-task-done == root.preview-task-total ? Theme.success : Theme.accent-hover;
+                        }
+                    }
+
+                    if (!root.narrow-mode) : Text {
+                        text: "Ctrl+O skok · Ctrl+P komendy · Ctrl+D Daily";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Extended Flush Obsidian-style Markdown Toolbar (Edit & Split)
+                if (root.show-editor-pane) : Rectangle {
+                    vertical-stretch: 0;
+                    height: 30px;
+                    background: Colors.transparent;
+                    clip: true;
+
+                    Flickable {
+                        content-height: self.height;
+                        content-width: max(self.width, md-tb.preferred-width);
+
+                        md-tb := HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: max(parent.width, self.preferred-width);
+                            height: parent.height;
+                            padding-left: 0px;
+                            padding-right: 0px;
+                            padding-top: 1px;
+                            padding-bottom: 1px;
+                            spacing: 5px;
+                            alignment: start;
+
+                            MdToolbarButton { label: "B"; bold: true; min-w: 28px; clicked => { root.markdown-insert("bold", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "I"; italic: true; min-w: 28px; clicked => { root.markdown-insert("italic", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "S"; min-w: 28px; clicked => { root.markdown-insert("strike", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "=="; min-w: 32px; clicked => { root.markdown-insert("highlight", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "H1"; bold: true; min-w: 34px; clicked => { root.markdown-insert("h1", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "H2"; bold: true; min-w: 34px; clicked => { root.markdown-insert("h2", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "H3"; bold: true; min-w: 34px; clicked => { root.markdown-insert("h3", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "• Lista"; clicked => { root.markdown-insert("bullet", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "1."; min-w: 30px; clicked => { root.markdown-insert("numbered", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "☑ Task"; clicked => { root.markdown-insert("checkbox", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "`Kod`"; clicked => { root.markdown-insert("code", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "{ } Blok"; clicked => { root.markdown-insert("codeblock", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "[[ ]]"; clicked => { root.markdown-insert("wikilink", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "Link"; clicked => { root.markdown-insert("link", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "> Cytat"; clicked => { root.markdown-insert("quote", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "—"; min-w: 28px; clicked => { root.markdown-insert("hr", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton { label: "Tabela"; clicked => { root.markdown-insert("table", body-input.anchor-position-byte-offset, body-input.cursor-position-byte-offset); } }
+                            MdToolbarButton {
+                                label: "Kopiuj";
+                                clicked => {
+                                    copy-helper.select-all();
+                                    copy-helper.copy();
+                                    root.body-copied();
+                                }
+                            }
+
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                // Outline Strip (Preview / Split when headings exist)
+                if (root.show-preview-pane && root.outline.length > 0) : Rectangle {
+                    vertical-stretch: 0;
+                    height: 28px;
+                    background: Colors.transparent;
+                    clip: true;
+
+                    Flickable {
+                        content-height: self.height;
+                        content-width: max(self.width, out-row.preferred-width);
+
+                        out-row := HorizontalLayout {
+                            x: 0;
+                            y: 0;
+                            width: max(parent.width, self.preferred-width);
+                            height: parent.height;
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: "Outline:";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            for h in root.outline : Badge {
+                                label: (h.level == 1 ? "H1 " : h.level == 2 ? "H2 " : "H3 ") + h.title;
+                                bg-color: Theme.bg;
+                                fg-color: h.level == 1 ? Theme.text-primary : Theme.text-secondary;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                // Editor / Split 50-50 / Preview Body Container
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: root.view-mode == 1 && !root.narrow-mode ? 12px : 0px;
+
+                    // Left Pane: Markdown TextInput (kept mounted for focus/selection API)
+                    Flickable {
+                        visible: root.show-editor-pane;
+                        horizontal-stretch: root.show-editor-pane ? 1 : 0;
+                        min-width: 0px;
+                        max-width: root.show-editor-pane ? 100000px : 0px;
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, body-input.preferred-height + 40px);
+
+                        body-input := TextInput {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: max(parent.height, self.preferred-height + 40px);
+                            text <=> root.note-body;
+                            color: Theme.text-primary;
+                            font-size: 14px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: #FFFFFF;
+                            edited => { root.body-edited(self.text); }
+                        }
+                    }
+
+                    // Split Divider
+                    if (root.show-editor-pane && root.show-preview-pane) : Rectangle {
+                        width: 1px;
+                        horizontal-stretch: 0;
+                        background: Theme.border;
+                    }
+
+                    // Right Pane: Native Slint Markdown Preview (Zero WebView)
+                    if (root.show-preview-pane) : Flickable {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, prev-col.preferred-height + 24px);
+
+                        prev-col := VerticalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: self.preferred-height;
+                            alignment: start;
+                            spacing: 8px;
+
+                            if (root.preview-blocks.length == 0) : Text {
+                                text: "Pusta notatka — zacznij pisać w trybie Edycja lub Split.";
+                                color: Theme.text-muted;
+                                font-size: 13px;
+                            }
+
+                            for blk in root.preview-blocks : Rectangle {
+                                vertical-stretch: 0;
+                                background: Colors.transparent;
+
+                                // H1
+                                if (blk.kind == 1) : VerticalLayout {
+                                    spacing: 4px;
+                                    padding-top: 4px;
+                                    Text {
+                                        text: blk.text;
+                                        color: Theme.text-primary;
+                                        font-size: 22px;
+                                        font-weight: 800;
+                                        wrap: word-wrap;
+                                    }
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+                                }
+
+                                // H2
+                                if (blk.kind == 2) : VerticalLayout {
+                                    padding-top: 4px;
+                                    Text {
+                                        text: blk.text;
+                                        color: Theme.text-primary;
+                                        font-size: 18px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // H3
+                                if (blk.kind == 3) : VerticalLayout {
+                                    padding-top: 2px;
+                                    Text {
+                                        text: blk.text;
+                                        color: Theme.accent-hover;
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // Paragraph
+                                if (blk.kind == 0) : Text {
+                                    text: blk.text;
+                                    color: Theme.text-primary;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+
+                                // Bullet list item
+                                if (blk.kind == 4) : HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-left: 6px;
+                                    Text {
+                                        text: "•";
+                                        color: Theme.accent-hover;
+                                        font-size: 15px;
+                                        font-weight: 800;
+                                        horizontal-stretch: 0;
+                                    }
+                                    Text {
+                                        text: blk.text;
+                                        color: Theme.text-primary;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                // Numbered list item
+                                if (blk.kind == 10) : HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-left: 6px;
+                                    Text {
+                                        text: blk.meta;
+                                        color: Theme.accent-hover;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        horizontal-stretch: 0;
+                                    }
+                                    Text {
+                                        text: blk.text;
+                                        color: Theme.text-primary;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                // Clickable inline Markdown task (- [ ] / - [x]) with bright green ✓ & strikethrough
+                                if (blk.kind == 5) : HorizontalLayout {
+                                    spacing: 10px;
+                                    padding-left: 4px;
+                                    Rectangle {
+                                        width: 20px;
+                                        height: 20px;
+                                        horizontal-stretch: 0;
+                                        border-radius: 5px;
+                                        border-width: 1.5px;
+                                        border-color: blk.checked ? Theme.success : Theme.border;
+                                        background: blk.checked ? Theme.success : Colors.transparent;
+                                        if (blk.checked) : Text {
+                                            text: "✓";
+                                            color: #0B0D12;
+                                            font-size: 13px;
+                                            font-weight: 900;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toggle-preview-task(blk.line-index); }
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        min-width: 0;
+                                        height: task-txt.preferred-height;
+                                        task-txt := Text {
+                                            width: parent.width;
+                                            text: blk.text;
+                                            color: blk.checked ? Theme.text-muted : Theme.text-primary;
+                                            font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
+                                        if (blk.checked) : Rectangle {
+                                            x: 0;
+                                            y: parent.height / 2;
+                                            width: min(parent.width, task-txt.preferred-width);
+                                            height: 1.5px;
+                                            background: Theme.text-muted;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toggle-preview-task(blk.line-index); }
+                                        }
+                                    }
+                                }
+
+                                // Blockquote
+                                if (blk.kind == 6) : Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.bg;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        padding-right: 10px;
+                                        Rectangle {
+                                            width: 3px;
+                                            horizontal-stretch: 0;
+                                            background: Theme.accent;
+                                        }
+                                        VerticalLayout {
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: blk.text;
+                                                color: Theme.text-secondary;
+                                                font-size: 13px;
+                                                font-italic: true;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Fenced Code Block
+                                if (blk.kind == 7) : Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    background: Theme.bg;
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 4px;
+                                        if (blk.meta != "") : Text {
+                                            text: blk.meta;
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                        }
+                                        Text {
+                                            text: blk.text;
+                                            color: Theme.accent-hover;
+                                            font-family: "monospace";
+                                            font-size: 13px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Clickable [[Wiki-link]] pill
+                                if (blk.kind == 8) : HorizontalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        horizontal-stretch: 0;
+                                        height: 28px;
+                                        border-radius: 6px;
+                                        border-width: 1px;
+                                        border-color: wl-ta.has-hover ? Theme.accent-hover : Theme.accent;
+                                        background: wl-ta.has-hover ? Theme.accent : Theme.accent-muted;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            Text {
+                                                text: "↗ [[" + blk.text + "]]";
+                                                color: wl-ta.has-hover ? #FFFFFF : Theme.accent-hover;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        wl-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.open-wikilink(blk.meta); }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+
+                                // Horizontal Rule (---)
+                                if (blk.kind == 9) : Rectangle {
+                                    height: 12px;
+                                    Rectangle {
+                                        y: 5px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: Theme.border;
+                                    }
+                                }
+
+                                // Table Row
+                                if (blk.kind == 11) : Rectangle {
+                                    border-radius: 4px;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    background: blk.checked ? Theme.surface-active : Theme.bg;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        Text {
+                                            text: blk.text;
+                                            color: blk.checked ? Theme.text-primary : Theme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: blk.checked ? 700 : 400;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Backlinks Panel
+        if (root.backlinks.length > 0) : Rectangle {
+            vertical-stretch: 0;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "BACKLINKI (" + root.backlinks.length + ")";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    ActionButton {
+                        label: root.show-backlinks ? "Zwiń" : "Rozwiń";
+                        compact: true;
+                        height: 24px;
+                        clicked => { root.show-backlinks = !root.show-backlinks; }
+                    }
+                }
+
+                if (root.show-backlinks) : VerticalLayout {
+                    spacing: 4px;
+                    for bl in root.backlinks : Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-sm;
+                        border-width: 1px;
+                        border-color: bl-ta.has-hover ? Theme.accent : Theme.border-subtle;
+                        background: bl-ta.has-hover ? Theme.surface-hover : Theme.bg;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            Text {
+                                text: "↩ " + bl.title;
+                                color: Theme.accent-hover;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            Text {
+                                text: bl.snippet;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
+
+                        bl-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-backlink(bl.id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Checklist Section with Clear Completed action
+        if (root.show-checklist-panel) : Rectangle {
+            vertical-stretch: 0;
+            height: 185px;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+            clip: true;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "CHECKLISTA";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    DarkTextField {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        text <=> root.new-checklist-text;
+                        placeholder: "Dodaj zadanie i naciśnij Enter...";
+                        accepted(v) => {
+                            if (v != "") {
+                                root.add-checklist-item(v);
+                                root.new-checklist-text = "";
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "+ Dodaj";
+                        compact: true;
+                        clicked => {
+                            if (root.new-checklist-text != "") {
+                                root.add-checklist-item(root.new-checklist-text);
+                                root.new-checklist-text = "";
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Wyczyść ukończone";
+                        compact: true;
+                        clicked => { root.clear-completed-checklist(); }
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, chk-list.preferred-height + 8px);
+
+                    chk-list := VerticalLayout {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        alignment: start;
+                        spacing: 5px;
+
+                        if (root.checklist.length == 0) : Text {
+                            text: "Brak punktów checklisty.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                        }
+
+                        for item in root.checklist : Rectangle {
+                            vertical-stretch: 0;
+                            height: 32px;
+                            border-radius: 6px;
+                            background: Theme.bg;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 10px;
+
+                                Rectangle {
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    border-width: 1.5px;
+                                    border-color: item.checked ? Theme.success : Theme.border;
+                                    background: item.checked ? Theme.success : Colors.transparent;
+
+                                    if (item.checked) : Text {
+                                        text: "✓";
+                                        color: #0B0D12;
+                                        font-size: 12px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-checklist-item(item.id); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                    height: 100%;
+                                    chk-txt := Text {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: item.text;
+                                        color: item.checked ? Theme.text-muted : Theme.text-primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    if (item.checked) : Rectangle {
+                                        x: 0;
+                                        y: parent.height / 2;
+                                        width: min(parent.width, chk-txt.preferred-width);
+                                        height: 1.2px;
+                                        background: Theme.text-muted;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 22px;
+                                    height: 22px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 4px;
+                                    background: rm-chk-ta.has-hover ? Theme.danger-bg : Colors.transparent;
+                                    Text {
+                                        text: "×";
+                                        color: rm-chk-ta.has-hover ? Theme.danger : Theme.text-muted;
+                                        font-size: 13px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    rm-chk-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.remove-checklist-item(item.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

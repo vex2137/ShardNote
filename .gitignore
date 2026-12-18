@@ -1,0 +1,14 @@
+/target
+/Cargo.lock
+/android/.gradle
+/android/build
+/android/app/build
+/android/app/src/main/jniLibs
+/android/local.properties
+*.apk
+*.aab
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.DS_Store

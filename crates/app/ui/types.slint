@@ -1,0 +1,75 @@
+export struct NoteSummary {
+    id: string,
+    title: string,
+    preview: string,
+    updated-at: string,
+    tags: string,
+    tag-list: [string],
+    is-locked: bool,
+    is-encrypted: bool,
+    is-canvas: bool,
+    is-pinned: bool,
+    checklist-done: int,
+    checklist-total: int,
+}
+
+export struct ChecklistItemData {
+    id: string,
+    text: string,
+    checked: bool,
+}
+
+export struct AttachmentData {
+    id: string,
+    filename: string,
+    size-label: string,
+    mime-type: string,
+}
+
+export struct LayerData {
+    index: int,
+    name: string,
+    visible: bool,
+    active: bool,
+    stroke-count: int,
+}
+
+export struct PeerData {
+    node-id: string,
+    device-name: string,
+    addrs: string,
+    last-synced: string,
+}
+
+export struct DiscoveredPeerData {
+    node-id: string,
+    device-name: string,
+    addrs: string,
+}
+
+export struct PreviewBlockData {
+    kind: int, // 0=Paragraph, 1=H1, 2=H2, 3=H3, 4=Bullet, 5=Task, 6=Quote, 7=Code, 8=WikiLink, 9=HR, 10=Numbered, 11=TableRow
+    text: string,
+    meta: string,
+    checked: bool,
+    line-index: int,
+}
+
+export struct OutlineItemData {
+    level: int,
+    title: string,
+    line: int,
+}
+
+export struct BacklinkData {
+    id: string,
+    title: string,
+    snippet: string,
+}
+
+export struct PaletteItemData {
+    id: string,
+    title: string,
+    subtitle: string,
+    badge: string,
+}

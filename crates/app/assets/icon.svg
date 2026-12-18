@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141824"/>
+      <stop offset="100%" stop-color="#0B0D12"/>
+    </linearGradient>
+    <linearGradient id="shardL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="shardR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#C7D2FE"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="228" height="228" rx="52" fill="url(#bg)" stroke="#6366F1" stroke-width="6"/>
+  <polygon points="128,42 192,128 128,214 64,128" fill="url(#shardL)"/>
+  <polygon points="128,42 192,128 128,142" fill="url(#shardR)"/>
+  <polygon points="128,142 192,128 128,214" fill="#4338CA" opacity="0.85"/>
+  <polygon points="128,42 64,128 128,142" fill="#A5B4FC" opacity="0.35"/>
+</svg>

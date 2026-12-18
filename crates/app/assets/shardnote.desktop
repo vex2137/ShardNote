@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ShardNote
+Comment=Prywatny notatnik local-first (Rust + Slint)
+Exec=/home/lunex/Pulpit/ShardNote/target/release/shardnote
+Icon=/home/lunex/Pulpit/ShardNote/crates/app/assets/icon.png
+Terminal=false
+Categories=Utility;Office;TextEditor;
+StartupNotify=true
+StartupWMClass=shardnote
+Keywords=notes;markdown;sketch;vault;p2p;

@@ -1,0 +1,415 @@
+import { Theme } from "theme.slint";
+import { LayerData } from "types.slint";
+import { ActionButton } from "components.slint";
+
+export component CanvasView inherits Rectangle {
+    in-out property <string> note-title;
+    in property <image> canvas-image;
+    in property <int> active-tool; // 0=Pen, 1=Highlighter, 2=Eraser, 3=Pan
+    in property <int> active-color-idx;
+    in property <float> stroke-width;
+    in property <string> zoom-label;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> canvas-light-bg: false;
+    in property <[LayerData]> layers;
+
+    property <bool> show-layers: true;
+
+    callback title-edited(string);
+    callback switch-to-markdown();
+    callback select-tool(int);
+    callback select-color(int);
+    callback select-width(float);
+    callback toggle-canvas-bg();
+    callback undo();
+    callback redo();
+    callback zoom-in();
+    callback zoom-out();
+    callback reset-view();
+    callback clear-layer();
+    callback add-layer();
+    callback remove-layer(int);
+    callback select-layer(int);
+    callback toggle-layer-visibility(int);
+    callback save-now();
+
+    callback canvas-pointer-down(float, float, bool, float, float);
+    callback canvas-pointer-move(float, float, float, float);
+    callback canvas-pointer-up(float, float);
+    callback canvas-scroll(float, float, float, float, float);
+    callback canvas-resized(float, float);
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        padding: 12px;
+        spacing: 10px;
+
+        // Top Bar: Title + Mode Toggle
+        HorizontalLayout {
+            vertical-stretch: 0;
+            height: 38px;
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0;
+                height: 36px;
+                TextInput {
+                    width: 100%;
+                    height: 100%;
+                    text <=> root.note-title;
+                    color: Theme.text-primary;
+                    font-size: 18px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { root.title-edited(self.text); }
+                }
+            }
+            ActionButton {
+                label: "Markdown";
+                compact: true;
+                clicked => { root.switch-to-markdown(); }
+            }
+            ActionButton {
+                label: root.show-layers ? "Ukryj warstwy" : "Warstwy";
+                compact: true;
+                active: root.show-layers;
+                clicked => { root.show-layers = !root.show-layers; }
+            }
+            ActionButton {
+                label: "Zapisz";
+                primary: true;
+                compact: true;
+                clicked => { root.save-now(); }
+            }
+        }
+
+        // Drawing Toolbar
+        Rectangle {
+            vertical-stretch: 0;
+            height: 48px;
+            border-radius: Theme.radius-md;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            Flickable {
+                content-height: self.height;
+                content-width: max(self.width, tb-row.preferred-width + 16px);
+
+                tb-row := HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    height: 100%;
+
+                    // Tools
+                    ActionButton {
+                        label: "Pióro";
+                        compact: true;
+                        active: root.active-tool == 0;
+                        clicked => { root.select-tool(0); }
+                    }
+                    ActionButton {
+                        label: "Zakreśl.";
+                        compact: true;
+                        active: root.active-tool == 1;
+                        clicked => { root.select-tool(1); }
+                    }
+                    ActionButton {
+                        label: "Gumka";
+                        compact: true;
+                        active: root.active-tool == 2;
+                        clicked => { root.select-tool(2); }
+                    }
+                    ActionButton {
+                        label: "Przesuń";
+                        compact: true;
+                        active: root.active-tool == 3;
+                        clicked => { root.select-tool(3); }
+                    }
+
+                    Rectangle { width: 1px; background: Theme.border; }
+
+                    // Color Palette Swatches (incl. Black #000000)
+                    for swatch[idx] in [
+                        #F1F5F9,
+                        #000000,
+                        #6366F1,
+                        #38BDF8,
+                        #22C55E,
+                        #FACC15,
+                        #FB923C,
+                        #F43F5E,
+                        #C084FC,
+                    ] : Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 12px;
+                        background: swatch;
+                        border-width: root.active-color-idx == idx ? 2.5px : 1.5px;
+                        border-color: root.active-color-idx == idx ? Theme.accent-hover : #64748B;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-color(idx); }
+                        }
+                    }
+
+                    Rectangle { width: 1px; background: Theme.border; }
+
+                    // Canvas Background Switch (Dark #12141C / Light #F8FAFC)
+                    ActionButton {
+                        label: root.canvas-light-bg ? "Tło: Jasne" : "Tło: Ciemne";
+                        compact: true;
+                        active: root.canvas-light-bg;
+                        clicked => { root.toggle-canvas-bg(); }
+                    }
+
+                    Rectangle { width: 1px; background: Theme.border; }
+
+                    // Stroke Widths
+                    for w in [2.0, 4.0, 8.0, 14.0] : ActionButton {
+                        label: round(w) + "px";
+                        compact: true;
+                        active: abs(root.stroke-width - w) < 0.5;
+                        clicked => { root.select-width(w); }
+                    }
+
+                    Rectangle { width: 1px; background: Theme.border; }
+
+                    // Undo / Redo / Zoom / Clear
+                    ActionButton {
+                        label: "Cofnij";
+                        compact: true;
+                        enabled: root.can-undo;
+                        clicked => { root.undo(); }
+                    }
+                    ActionButton {
+                        label: "Ponów";
+                        compact: true;
+                        enabled: root.can-redo;
+                        clicked => { root.redo(); }
+                    }
+                    ActionButton {
+                        label: "-";
+                        compact: true;
+                        clicked => { root.zoom-out(); }
+                    }
+                    ActionButton {
+                        label: root.zoom-label;
+                        compact: true;
+                        clicked => { root.reset-view(); }
+                    }
+                    ActionButton {
+                        label: "+";
+                        compact: true;
+                        clicked => { root.zoom-in(); }
+                    }
+                    ActionButton {
+                        label: "Wyczyść";
+                        compact: true;
+                        danger: true;
+                        clicked => { root.clear-layer(); }
+                    }
+                }
+            }
+        }
+
+        // Main Canvas Viewport + Layers Drawer
+        HorizontalLayout {
+            vertical-stretch: 1;
+            horizontal-stretch: 1;
+            min-height: 0;
+            spacing: 10px;
+
+            canvas-box := Rectangle {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                min-width: 0;
+                min-height: 0;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: root.canvas-light-bg ? #F8FAFC : #12141C;
+                clip: true;
+
+                changed width => {
+                    root.canvas-resized(self.width / 1px, self.height / 1px);
+                }
+                changed height => {
+                    root.canvas-resized(self.width / 1px, self.height / 1px);
+                }
+
+                Image {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    source: root.canvas-image;
+                    image-fit: fill;
+                }
+
+                TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: root.active-tool == 3 ? grab : crosshair;
+
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.canvas-pointer-down(
+                                self.mouse-x / 1px,
+                                self.mouse-y / 1px,
+                                ev.button == PointerEventButton.right || ev.button == PointerEventButton.middle,
+                                self.width / 1px,
+                                self.height / 1px
+                            );
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.canvas-pointer-up(self.mouse-x / 1px, self.mouse-y / 1px);
+                        }
+                    }
+
+                    moved => {
+                        if (self.pressed) {
+                            root.canvas-pointer-move(
+                                self.mouse-x / 1px,
+                                self.mouse-y / 1px,
+                                self.width / 1px,
+                                self.height / 1px
+                            );
+                        }
+                    }
+
+                    scroll-event(ev) => {
+                        root.canvas-scroll(
+                            ev.delta-y / 1px,
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                            self.width / 1px,
+                            self.height / 1px
+                        );
+                        accept
+                    }
+                }
+            }
+
+            // Layers Panel
+            if (root.show-layers) : Rectangle {
+                width: 210px;
+                vertical-stretch: 1;
+                border-radius: Theme.radius-md;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.surface;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        alignment: space-between;
+                        Text {
+                            text: "WARSTWY";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            label: "+ Nowa";
+                            compact: true;
+                            clicked => { root.add-layer(); }
+                        }
+                    }
+
+                    Flickable {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, layer-col.preferred-height + 8px);
+
+                        layer-col := VerticalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: self.preferred-height;
+                            alignment: start;
+                            spacing: 6px;
+
+                            for layer in root.layers : Rectangle {
+                                vertical-stretch: 0;
+                                height: 46px;
+                                border-radius: Theme.radius-sm;
+                                border-width: 1px;
+                                border-color: layer.active ? Theme.accent : Theme.border-subtle;
+                                background: layer.active ? Theme.surface-active : Theme.bg;
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-layer(layer.index); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+
+                                    ActionButton {
+                                        label: layer.visible ? "W" : "—";
+                                        compact: true;
+                                        active: layer.visible;
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.toggle-layer-visibility(layer.index); }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0;
+                                        alignment: center;
+                                        Text {
+                                            text: layer.name;
+                                            color: layer.visible ? Theme.text-primary : Theme.text-muted;
+                                            font-size: 12px;
+                                            font-weight: layer.active ? 700 : 500;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: layer.stroke-count + " pociągnięć";
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                        }
+                                    }
+
+                                    if (root.layers.length > 1) : Rectangle {
+                                        width: 22px;
+                                        height: 22px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 4px;
+                                        background: rm-l-ta.has-hover ? Theme.danger-bg : Colors.transparent;
+                                        Text {
+                                            text: "×";
+                                            color: rm-l-ta.has-hover ? Theme.danger : Theme.text-muted;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                        rm-l-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.remove-layer(layer.index); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

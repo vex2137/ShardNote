@@ -1,0 +1,346 @@
+import { Theme } from "theme.slint";
+import { NoteSummary } from "types.slint";
+import { ActionButton, DarkTextField, Badge } from "components.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <[NoteSummary]> notes;
+    in property <string> selected-note-id;
+    in-out property <string> search-query;
+    in property <bool> vault-encrypted;
+    in property <bool> app-lock-enabled;
+    in property <string> sync-badge;
+    in property <bool> narrow-mode;
+
+    callback search-changed(string);
+    callback filter-by-tag(string);
+    callback new-markdown-note();
+    callback new-checklist-note();
+    callback new-canvas-note();
+    callback select-note(string);
+    callback delete-note(string);
+    callback open-sync-modal();
+    callback open-settings-modal();
+    callback lock-app-now();
+    callback close-sidebar();
+
+    public function focus-search() {
+        search-field.focus-input();
+    }
+
+    background: Theme.sidebar-bg;
+    border-color: Theme.border-subtle;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        // Top Header
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 8px;
+                min-width: 0;
+                horizontal-stretch: 1;
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    horizontal-stretch: 0;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: @image-url("../assets/icon.png");
+                        image-fit: contain;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    min-width: 0;
+                    Text {
+                        text: "ShardNote";
+                        color: Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.vault-encrypted ? "Vault XChaCha20" : "Local-First";
+                        color: root.vault-encrypted ? Theme.success : Theme.text-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 0;
+                if (root.app-lock-enabled || root.vault-encrypted) : ActionButton {
+                    label: "Blokuj";
+                    compact: true;
+                    horizontal-stretch: 0;
+                    clicked => { root.lock-app-now(); }
+                }
+                ActionButton {
+                    label: "⚙ Ustawienia";
+                    compact: true;
+                    horizontal-stretch: 0;
+                    clicked => { root.open-settings-modal(); }
+                }
+                if (root.narrow-mode) : ActionButton {
+                    label: "×";
+                    compact: true;
+                    horizontal-stretch: 0;
+                    clicked => { root.close-sidebar(); }
+                }
+            }
+        }
+
+        // Quick Actions Row (+ Notatka / + Lista / + Szkic / Sync)
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 5px;
+            ActionButton {
+                label: "+ Notatka";
+                primary: true;
+                compact: true;
+                horizontal-stretch: 1;
+                clicked => { root.new-markdown-note(); }
+            }
+            ActionButton {
+                label: "+ Lista";
+                compact: true;
+                horizontal-stretch: 0;
+                clicked => { root.new-checklist-note(); }
+            }
+            ActionButton {
+                label: "+ Szkic";
+                compact: true;
+                horizontal-stretch: 0;
+                clicked => { root.new-canvas-note(); }
+            }
+            ActionButton {
+                label: root.sync-badge == "" ? "Sync" : root.sync-badge;
+                compact: true;
+                horizontal-stretch: 0;
+                clicked => { root.open-sync-modal(); }
+            }
+        }
+
+        // FTS5 Search Input with inline clear '×' button
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            search-field := DarkTextField {
+                horizontal-stretch: 1;
+                text <=> root.search-query;
+                placeholder: "Szukaj (Ctrl+K · treść, #tag)...";
+                edited(q) => { root.search-changed(q); }
+            }
+            if (root.search-query != "") : ActionButton {
+                label: "×";
+                compact: true;
+                width: 34px;
+                height: 38px;
+                horizontal-stretch: 0;
+                clicked => {
+                    root.search-query = "";
+                    root.search-changed("");
+                }
+            }
+        }
+
+        // Notes Count Bar
+        HorizontalLayout {
+            vertical-stretch: 0;
+            alignment: space-between;
+            Text {
+                text: "NOTATKI (" + root.notes.length + ")";
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            Text {
+                text: "Ctrl+D Daily · Ctrl+O Skok";
+                color: Theme.text-muted;
+                font-size: 10px;
+            }
+        }
+
+        // Scrollable Note List
+        Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, note-list.preferred-height + 12px);
+
+            note-list := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                alignment: start;
+                spacing: 6px;
+
+                if (root.notes.length == 0) : Rectangle {
+                    vertical-stretch: 0;
+                    height: 92px;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "Brak notatek";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Kliknij + Notatka, + Lista lub + Szkic";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                for note in root.notes : Rectangle {
+                    property <bool> is-selected: note.id == root.selected-note-id;
+                    vertical-stretch: 0;
+                    max-height: 92px;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: is-selected ? Theme.accent : (item-ta.has-hover ? Theme.border : Theme.border-subtle);
+                    background: is-selected ? Theme.surface-active : (item-ta.has-hover ? Theme.surface-hover : Theme.surface);
+                    clip: true;
+
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-note(note.id); }
+                    }
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 5px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: space-between;
+
+                            Text {
+                                text: (note.is-pinned ? "★ " : "") + (note.is-locked ? "[LOCK] " : "") + (note.title == "" ? "Bez tytułu" : note.title);
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 5px;
+                                background: del-ta.has-hover ? Theme.danger-bg : Colors.transparent;
+                                Text {
+                                    text: "×";
+                                    color: del-ta.has-hover ? Theme.danger : Theme.text-muted;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                del-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.delete-note(note.id); }
+                                }
+                            }
+                        }
+
+                        if (note.preview != "") : Text {
+                            text: note.preview;
+                            color: note.is-locked ? Theme.warning : Theme.text-secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                min-width: 0;
+                                horizontal-stretch: 1;
+                                if (note.is-pinned) : Badge {
+                                    label: "PIN";
+                                    bg-color: Theme.accent-muted;
+                                    fg-color: Theme.accent-hover;
+                                }
+                                if (note.is-canvas) : Badge {
+                                    label: "SZKIC";
+                                    bg-color: Theme.accent-muted;
+                                    fg-color: Theme.accent-hover;
+                                }
+                                if (note.is-locked) : Badge {
+                                    label: "HASŁO";
+                                    bg-color: Theme.warning-bg;
+                                    fg-color: Theme.warning;
+                                }
+                                if (!note.is-locked && note.is-encrypted) : Badge {
+                                    label: "ENC";
+                                    bg-color: Theme.success-bg;
+                                    fg-color: Theme.success;
+                                }
+                                if (note.checklist-total > 0) : Badge {
+                                    label: "✓ " + note.checklist-done + "/" + note.checklist-total;
+                                    bg-color: note.checklist-done == note.checklist-total ? Theme.success-bg : Theme.bg;
+                                    fg-color: note.checklist-done == note.checklist-total ? Theme.success : Theme.text-secondary;
+                                }
+                                // Clickable tag pills
+                                for tag in note.tag-list : Rectangle {
+                                    horizontal-stretch: 0;
+                                    height: 20px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 5px;
+                                    background: tag-ta.has-hover ? Theme.accent : Theme.bg;
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: "#" + tag;
+                                            color: tag-ta.has-hover ? #FFFFFF : Theme.accent-hover;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    tag-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.filter-by-tag(tag); }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: note.updated-at;
+                                color: Theme.text-muted;
+                                font-size: 10px;
+                                horizontal-stretch: 0;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

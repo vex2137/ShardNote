@@ -1,0 +1,126 @@
+import { Theme } from "theme.slint";
+
+export component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> compact: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: compact ? 32px : 38px;
+    min-width: compact ? 28px : 44px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: primary ? Theme.accent
+        : danger ? Theme.danger
+        : active ? Theme.accent
+        : Theme.border;
+    background: !enabled ? Theme.surface
+        : primary ? (ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : danger ? (ta.has-hover ? Theme.danger : Theme.danger-bg)
+        : active ? Theme.accent-muted
+        : (ta.has-hover ? Theme.surface-hover : Theme.surface);
+    opacity: enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        padding-left: compact ? 9px : 12px;
+        padding-right: compact ? 9px : 12px;
+        alignment: center;
+        Text {
+            text: root.label;
+            color: primary ? #FFFFFF
+                : danger ? (ta.has-hover ? #FFFFFF : Theme.danger)
+                : active ? Theme.accent-hover
+                : Theme.text-primary;
+            font-size: compact ? 12px : 13px;
+            font-weight: primary || active ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DarkTextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> password: false;
+    in property <bool> read-only: false;
+    callback edited(string);
+    callback accepted(string);
+
+    public function focus-input() {
+        ti.focus();
+    }
+
+    min-width: 0;
+    height: 38px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    background: Theme.bg;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            min-width: 0;
+            horizontal-stretch: 1;
+            clip: true;
+            if (root.text == "" && root.placeholder != "") : Text {
+                text: root.placeholder;
+                color: Theme.text-muted;
+                font-size: 13px;
+                vertical-alignment: center;
+                x: 0;
+                height: 100%;
+            }
+            ti := TextInput {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                color: Theme.text-primary;
+                font-size: 13px;
+                vertical-alignment: center;
+                single-line: true;
+                read-only: root.read-only;
+                input-type: root.password ? InputType.password : InputType.text;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: #FFFFFF;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+        }
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> label;
+    in property <color> bg-color: Theme.surface-active;
+    in property <color> fg-color: Theme.text-secondary;
+
+    height: 22px;
+    border-radius: 5px;
+    background: bg-color;
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        Text {
+            text: root.label;
+            color: root.fg-color;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
